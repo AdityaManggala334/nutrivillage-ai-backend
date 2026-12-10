@@ -20,10 +20,9 @@ from app.core.security import (
     utcnow,
     verify_password,
 )
-from app.crud.users import get_sppg_by_nip, get_user_by_email
+from app.crud.users import get_user_by_email
 from app.db.session import get_db
 from app.models.session import RefreshToken
-from app.models.sppg import SppgOfficer
 from app.models.user import User, UserRole
 from app.schemas.auth import (
     AuthSession,
@@ -81,7 +80,7 @@ def register(
     request: Request,
     db: Session = Depends(get_db),
 ) -> AuthSession:
-    """Registrasi masyarakat umum atau petugas SPPG MBG, lalu simpan ke MySQL."""
+    """Registrasi pengguna pribadi atau petugas SPPG (pending verifikasi)."""
     _batas_atau_tolak("register-ip", client_ip(request), limit=REGISTER_PER_IP_HOUR, window=3600)
 
     email = payload.email.strip().lower()
@@ -91,27 +90,18 @@ def register(
             detail="Email sudah terdaftar. Silakan login.",
         )
 
+    # Petugas SPPG baru menunggu verifikasi admin; profil resmi (NIP, unit,
+    # wilayah) dilengkapi lewat endpoint /account/sppg-profile.
+    is_pending_officer = payload.role == UserRole.PETUGAS_SPPG
+
     user = User(
         name=payload.name.strip(),
         email=email,
         phone=payload.phone,
         password_hash=hash_password(payload.password),
         role=payload.role,
+        is_active=not is_pending_officer,
     )
-
-    if payload.role == UserRole.PETUGAS_SPPG:
-        nip = (payload.nip or "").strip()
-        if get_sppg_by_nip(db, nip) is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="NIP petugas SPPG sudah terdaftar.",
-            )
-        user.sppg_officer = SppgOfficer(
-            nip=nip,
-            sppg_unit=(payload.sppg_unit or "").strip(),
-            region=(payload.region or "").strip(),
-            position=(payload.position or "").strip() or None,
-        )
 
     db.add(user)
     try:
@@ -152,7 +142,11 @@ def login(
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Akun ini dinonaktifkan. Hubungi admin.",
+            detail=(
+                "Akun Anda masih menunggu verifikasi admin."
+                if user.role == UserRole.PETUGAS_SPPG
+                else "Akun ini dinonaktifkan. Hubungi admin."
+            ),
         )
     return _build_session(db, user)
 

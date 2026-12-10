@@ -11,18 +11,36 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import DayOfWeek, MealType
+from app.models.enums import DayOfWeek, MealType, MbgSlot
 from app.schemas.master import RecipeOut
 
 
 class MealPlanIn(BaseModel):
-    """Assign / ganti menu pada satu slot jadwal (upsert per hari+waktu)."""
+    """Assign / ganti menu pada satu slot jadwal (upsert per hari+waktu).
+
+    Untuk paket MBG SPPG, isi `school_id`, `group_id`, dan `mbg_slot`: satu baris
+    = satu komponen paket pada satu hari. Tanpa ketiganya, baris dianggap milik
+    jadwal keluarga.
+    """
 
     week_id: str = Field(default="pekan-ini", min_length=1, max_length=50)
     day: DayOfWeek
     slot: MealType
     recipe_id: int = Field(gt=0)
     note: str = Field(default="", max_length=255)
+    school_id: int | None = Field(default=None, gt=0)
+    group_id: int | None = Field(default=None, gt=0)
+    mbg_slot: MbgSlot | None = None
+
+
+class MealPlanCopyIn(BaseModel):
+    """Salin semua menu satu hari ke hari lain dalam pekan yang sama."""
+
+    week_id: str = Field(default="pekan-ini", min_length=1, max_length=50)
+    from_day: DayOfWeek
+    to_day: DayOfWeek
+    school_id: int | None = Field(default=None, gt=0)
+    group_id: int | None = Field(default=None, gt=0)
 
 
 class MealPlanOut(BaseModel):
@@ -32,6 +50,9 @@ class MealPlanOut(BaseModel):
     slot: MealType
     note: str
     recipe: RecipeOut | None = None
+    school_id: int | None = None
+    group_id: int | None = None
+    mbg_slot: MbgSlot | None = None
 
 
 class MealPlanRemovedOut(BaseModel):
@@ -57,10 +78,16 @@ class ShoppingListOut(BaseModel):
 
 
 class ShoppingGenerateIn(BaseModel):
-    """Buat ulang dari jadwal (`week_id`) ATAU gabung satu resep (`recipe_id`)."""
+    """Buat ulang dari jadwal (`week_id`) ATAU gabung satu resep (`recipe_id`).
+
+    `school_id`/`group_id` memilih paket MBG satu kelompok; tanpa keduanya
+    dipakai jadwal keluarga.
+    """
 
     week_id: str | None = Field(default=None, max_length=50)
     recipe_id: int | None = None
+    school_id: int | None = Field(default=None, gt=0)
+    group_id: int | None = Field(default=None, gt=0)
 
 
 class ShoppingPatchIn(BaseModel):

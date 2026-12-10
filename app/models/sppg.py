@@ -28,6 +28,14 @@ class SppgOfficer(Base):
     sppg_unit: Mapped[str] = mapped_column(String(150), nullable=False)
     region: Mapped[str] = mapped_column(String(100), nullable=False)
     position: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Surat tugas disimpan di ImageKit (privat). URL tidak pernah disimpan;
+    # signed URL dibuat saat admin membuka dokumen (masa berlaku 1 jam).
+    assignment_letter_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    assignment_letter_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    assignment_letter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    assignment_letter_uploaded_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
     )

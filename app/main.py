@@ -25,6 +25,7 @@ from app.routers import (
     recipes,
     recommendations,
     schools,
+    sppg_documents,
     users,
 )
 
@@ -75,6 +76,7 @@ app.add_middleware(
 
 app.include_router(auth.router, prefix=settings.api_prefix)
 app.include_router(account.router, prefix=settings.api_prefix)
+app.include_router(sppg_documents.router, prefix=settings.api_prefix)
 app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(schools.router, prefix=settings.api_prefix)
 app.include_router(master.router, prefix=settings.api_prefix)

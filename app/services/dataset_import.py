@@ -615,6 +615,7 @@ def impor_teks(db: Session, isi: dict[str, str], region_nama: str = 'Kabupaten M
     _siapkan_menu(db, menu_rows, gizi_rows, resep_rows, bahan, hasil)
     _hapus_menu_ganda(db, menu_rows, hasil)
     _siapkan_harga(db, harga_rows, bahan, region, hasil)
+    baris_berharga = _isi_harga_bahan(db)
     _siapkan_musim(db, _baris(isi.get('06_musim_pangan', '')), bahan, hasil)
     _siapkan_lokal(db, harga_rows, bahan, region, hasil)
     _siapkan_bobot(db)
@@ -636,8 +637,40 @@ def impor_teks(db: Session, isi: dict[str, str], region_nama: str = 'Kabupaten M
         laporan['gizi_menu_dihitung'] = hitung_gizi_semua_menu(db)
     laporan['jumlah_menu'] = db.query(Recipe).count()
     laporan['jumlah_bahan'] = db.query(Ingredient).count()
+    laporan['bahan_berharga'] = baris_berharga
     laporan['harga'] = _laporan_harga(db)
     return laporan
+
+
+def _isi_harga_bahan(db) -> int:
+    """Isi `recipe_ingredients.estimated_price` dari harga pasar yang disetujui.
+
+    Impor dataset hanya menulis gram bahan, tanpa harga. Tanpa kolom ini,
+    daftar belanja yang dihitung di browser (alur SPPG) selalu Rp 0 walau
+    backend bisa menaksir lewat harga per kg. Rumusnya sama dengan
+    `_aggregate`: gram/1000 × harga per kg. Baris yang sudah berharga tidak
+    disentuh.
+    """
+    per_kg: dict[int, float] = {}
+    for p in db.scalars(
+        select(Price)
+        .where(Price.status == PriceStatus.APPROVED, Price.unit.in_(("kg", "liter", "l")))
+        .order_by(Price.recorded_date.desc(), Price.id.desc())
+    ):
+        per_kg.setdefault(p.ingredient_id, float(p.price))
+
+    diisi = 0
+    for ri in db.scalars(select(RecipeIngredient)):
+        if not ri.ingredient_id or float(ri.estimated_price or 0) > 0:
+            continue
+        if ri.unit != 'g':
+            continue
+        harga_kg = per_kg.get(ri.ingredient_id)
+        if not harga_kg:
+            continue
+        ri.estimated_price = float(ri.quantity) / 1000 * harga_kg
+        diisi += 1
+    return diisi
 
 
 def _laporan_harga(db) -> dict:

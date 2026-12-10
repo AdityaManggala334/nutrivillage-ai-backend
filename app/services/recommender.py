@@ -20,16 +20,27 @@ from app.schemas.recommendation import (
 from app.services import engine_data, nutrition_core as core
 
 #: FR-03: tujuan gizi mengubah bobot SAW; rendah-lemak menyaring lemak.
+#: N = nutrisi, A = anggaran, M = musim, L = pangan lokal. Setiap baris
+#: berjumlah 1,0. Duplikat tampilan ada di web-next/src/lib/constants.ts
+#: (GOAL_WEIGHTS) — ubah keduanya bersamaan.
+#: `seimbang` sengaja tidak ada di sini: bobotnya tetap dari SystemConfig
+#: (bawaan admin 40/30/15/15) agar halaman admin tetap bisa menyetelnya.
 BOBOT_GOAL = {
-    'hemat': {'N': 0.30, 'A': 0.45, 'M': 0.125, 'L': 0.125},
-    'tinggi-protein': {'N': 0.55, 'A': 0.20, 'M': 0.125, 'L': 0.125},
+    'hemat': {'N': 0.30, 'A': 0.40, 'M': 0.15, 'L': 0.15},
+    'tinggi-protein': {'N': 0.50, 'A': 0.20, 'M': 0.15, 'L': 0.15},
+    'rendah-lemak': {'N': 0.45, 'A': 0.25, 'M': 0.15, 'L': 0.15},
+    'pangan-lokal': {'N': 0.30, 'A': 0.20, 'M': 0.15, 'L': 0.35},
 }
 BATAS_LEMAK_PCT = 0.30  # lemak maksimum 30% dari kalori menu (rendah-lemak)
 WAKTU_MAKAN_LABEL_MAP = {
-    'sarapan': 'Sarapan', 'selingan_pagi': 'Selingan Pagi',
-    'makan_siang': 'Makan Siang', 'selingan_sore': 'Selingan Sore',
+    'sarapan': 'Sarapan', 'selingan_pagi': 'Selingan',
+    'makan_siang': 'Makan Siang', 'selingan_sore': 'Selingan',
     'makan_malam': 'Makan Malam',
 }
+#: Label menu yang boleh mengisi slot selingan (RecipeCategory).
+KATEGORI_SELINGAN = frozenset(('Camilan', 'Minuman'))
+#: Cadangan untuk data lama yang menunya belum berlabel Camilan/Minuman.
+SLOT_SELINGAN_RINGAN = frozenset(('buah', 'susu'))
 #: Kelompok penerima manfaat SPPG -> kelompok umur acuan AKG & anggaran BGN.
 SPPG_LEVEL = {
     'sd_1_3': {'age_group': '7-9 tahun', 'label': 'SD kelas 1-3'},
@@ -79,16 +90,21 @@ def _item(m) -> dict:
 
 
 def _rakit_selingan(layak, anggaran, tk, tp, mikro, bobot, preferences, dipakai):
-    """Selingan = satu menu ringan, bukan paket 6 komponen.
+    """Selingan = satu menu ringan berlabel Camilan/Minuman, bukan paket penuh.
 
-    Memaksakan paket lengkap pada andil 10% membuat seluruh rekomendasi
-    infeasible; selingan cukup buah/susu/nabati yang muat anggarannya.
+    Menu utama (rendang, soto, nasi pecel) tidak boleh mengisi slot selingan.
+    Bila data belum punya menu berlabel, dipakai cadangan komponen buah/susu.
+    Bila keduanya kosong, slot dilewati dengan catatan — bukan memaksa menu
+    utama masuk atau menggagalkan seluruh rencana.
     """
+    berlabel = [m for m in layak
+                if m['tipe'] == 'komponen' and m['kategori'] in KATEGORI_SELINGAN]
     ringan = [m for m in layak if m['tipe'] == 'komponen'
-              and m['slot'] and set(m['slot']) <= {'buah', 'susu', 'nabati'}]
-    kandidat = ringan or [m for m in layak if m['tipe'] == 'komponen']
+              and m['slot'] and set(m['slot']) <= SLOT_SELINGAN_RINGAN]
+    kandidat = berlabel or ringan
     if not kandidat:
-        return [], {'alasan': 'tidak ada menu selingan yang lolos filter'}
+        return [], {'lewati': True,
+                    'alasan': 'belum ada menu berlabel Camilan/Minuman'}
     dinilai = core.skor_slot(kandidat, tk, tp, mikro, anggaran, bobot,
                              preferences, dipakai)
     muat = [m for m in dinilai if m['biaya'] <= anggaran]
@@ -172,6 +188,10 @@ def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hid
             paket, catatan = _rakit_selingan(
                 layak, anggaran_waktu, tk, tp, mikro, bobot,
                 profil.preferences, dipakai)
+            if catatan.get('lewati'):
+                keluaran['penyesuaian'].append(
+                    f"{WAKTU_MAKAN_LABEL_MAP[_slot]} dilewati: {catatan['alasan']}.")
+                continue
         else:
             paket, catatan, buang = _paket_dengan_cadangan(
                 layak, slots, anggaran_waktu, tk, tp, mikro, bobot, mode,
@@ -197,6 +217,7 @@ def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hid
         dipakai |= {p['menu_id'] for p in paket}
         keluaran['waktu_makan'].append({
             'waktu': WAKTU_MAKAN_LABEL_MAP[_slot],
+            'slot': _slot,
             'andil': round(andil[i], 3),
             'anggaran_per_porsi': round(anggaran_waktu),
             'target_kcal': round(tk, 1), 'target_protein': round(tp, 2),

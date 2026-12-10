@@ -19,6 +19,8 @@ class SppgOfficerOut(BaseModel):
     sppg_unit: str
     region: str
     position: str | None = None
+    assignment_letter_file_id: str | None = None
+    assignment_letter_name: str | None = None
 
 
 class UserOut(BaseModel):
@@ -82,19 +84,18 @@ class RegisterRequest(BaseModel):
         if self.confirm_password is not None and self.confirm_password != self.password:
             raise ValueError("Konfirmasi password tidak sama.")
 
-        if self.role == UserRole.PETUGAS_SPPG:
-            missing = [
-                label
-                for label, value in (
-                    ("NIP", self.nip),
-                    ("unit SPPG", self.sppg_unit),
-                    ("wilayah", self.region),
-                )
-                if not (value or "").strip()
-            ]
-            if missing:
-                raise ValueError("Data petugas SPPG wajib diisi: " + ", ".join(missing) + ".")
+        # Profil SPPG (NIP, unit, wilayah) dilengkapi setelah registrasi pada
+        # halaman onboarding, sehingga tidak diwajibkan di sini.
         return self
+
+
+class SppgProfileRequest(BaseModel):
+    """Data petugas SPPG yang dilengkapi pada tahap onboarding."""
+
+    nip: str = Field(min_length=3, max_length=50)
+    sppg_unit: str = Field(min_length=3, max_length=150)
+    region: str = Field(min_length=3, max_length=100)
+    position: str | None = Field(default=None, max_length=100)
 
 
 class LoginRequest(BaseModel):

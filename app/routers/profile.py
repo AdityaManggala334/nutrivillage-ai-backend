@@ -21,7 +21,10 @@ from app.schemas.profile import (
     FamilyMemberOut,
     FamilyProfileIn,
     FamilyProfileOut,
+    PlanTargetsOut,
 )
+from app.schemas.recommendation import AnggotaIn, ProfilKeluargaIn
+from app.services import engine_data, nutrition_core
 
 router = APIRouter(prefix="/profile", tags=["profile"])
 
@@ -118,6 +121,57 @@ def get_profile(
     if profile is None:
         return None
     return _to_out(db, profile)
+
+
+@router.get("/targets", response_model=PlanTargetsOut | None)
+def get_targets(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> PlanTargetsOut | None:
+    """Target energi/protein harian dari profil tersimpan.
+
+    Dipakai rekap Meal Planner supaya angka target tidak bergantung pada sesi
+    Explore. Anggota tanpa tinggi/berat valid dilewati karena EER dewasa
+    memerlukannya; bila tidak ada yang valid, kembalikan None (jangan angka 0).
+    """
+    profile = db.get(FamilyProfile, user.id)
+    if profile is None:
+        return None
+    region = db.get(Region, profile.region_id) if profile.region_id else None
+    members = (
+        db.query(FamilyMember)
+        .filter(FamilyMember.user_id == user.id)
+        .order_by(FamilyMember.id)
+        .all()
+    )
+    anggota = [
+        AnggotaIn(
+            name=(m.name or "").strip() if m.name and len(m.name.strip()) >= 2 else f"Anggota {i}",
+            age=m.age,
+            gender=m.gender.value,
+            weight_kg=float(m.weight_kg),
+            height_cm=float(m.height_cm),
+            activity_level=m.activity_level.value,
+        )
+        for i, m in enumerate(members, start=1)
+        if m.gender and m.height_cm
+    ]
+    if not anggota:
+        return None
+    profil = ProfilKeluargaIn(
+        daily_budget=float(profile.daily_budget),
+        region=region.name if region else "Indonesia",
+        meals_per_day=int(profile.meals_per_day or 3),
+        include_susu=bool(profile.include_susu),
+        members=anggota,
+    )
+    snapshot = engine_data.bangun_snapshot(db, profil.region)
+    target = nutrition_core.target_keluarga(snapshot, profil)
+    return PlanTargetsOut(
+        daily_energy=round(float(target["energi"])),
+        daily_protein=round(float(target["protein"]), 1),
+        daily_budget=float(profile.daily_budget),
+    )
 
 
 @router.put("", response_model=FamilyProfileOut)

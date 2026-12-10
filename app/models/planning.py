@@ -27,7 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
-from app.models.enums import DayOfWeek, MealType, enum_column
+from app.models.enums import DayOfWeek, MealType, MbgSlot, enum_column
 
 
 class Recommendation(Base):
@@ -172,6 +172,20 @@ class MealPlan(Base):
     # --- Ekstensi website ---
     week_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # --- Ekstensi SPPG: paket MBG per kelompok penerima ---
+    # Baris keluarga membiarkan ketiga kolom NULL. Baris SPPG mengisi ketiganya:
+    # satu baris = satu komponen paket (pokok/hewani/nabati/sayur/buah/susu)
+    # untuk satu hari pada satu kelompok. `meal_type` menyimpan waktu sajian
+    # (sarapan/siang) yang diturunkan dari jenjang, bukan dipilih petugas.
+    school_id: Mapped[int | None] = mapped_column(
+        ForeignKey("schools.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    beneficiary_group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("beneficiary_groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    mbg_slot: Mapped[MbgSlot | None] = mapped_column(
+        enum_column(MbgSlot, "mbg_slot"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
     )

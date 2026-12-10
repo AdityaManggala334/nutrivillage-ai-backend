@@ -13,9 +13,11 @@ from app.models.user import User, UserRole
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: Session = Depends(get_db),
+def _authenticated_user(
+    credentials: HTTPAuthorizationCredentials | None,
+    db: Session,
+    *,
+    allow_inactive: bool = False,
 ) -> User:
     if credentials is None:
         raise HTTPException(
@@ -46,7 +48,7 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Pengguna tidak ditemukan.",
         )
-    if not user.is_active:
+    if not user.is_active and not allow_inactive:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Akun ini dinonaktifkan. Hubungi admin.",
@@ -58,6 +60,21 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    return _authenticated_user(credentials, db)
+
+
+def get_current_user_pending(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """Petugas SPPG yang belum diverifikasi tetap boleh melengkapi profilnya."""
+    return _authenticated_user(credentials, db, allow_inactive=True)
 
 
 def require_roles(*roles: UserRole) -> Callable[[User], User]:

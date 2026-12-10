@@ -245,6 +245,15 @@ def ensure_schema() -> None:
         "ALTER TABLE prices ADD COLUMN created_by INTEGER NULL",
         # FR-05 revisi: meal planner menjadi 5 waktu makan penuh.
         "ALTER TABLE meal_plans MODIFY meal_type ENUM('sarapan','selingan-pagi','makan-siang','selingan-sore','makan-malam') NOT NULL",
+        # Paket MBG SPPG: satu baris = satu komponen paket (pokok/hewani/nabati/
+        # sayur/buah/susu) untuk satu hari pada satu kelompok penerima. Baris
+        # keluarga membiarkan ketiga kolom NULL, jadi tidak ada data lama yang
+        # perlu diisi ulang.
+        "ALTER TABLE meal_plans ADD COLUMN school_id INTEGER NULL",
+        "ALTER TABLE meal_plans ADD COLUMN beneficiary_group_id INTEGER NULL",
+        "ALTER TABLE meal_plans ADD COLUMN mbg_slot ENUM('pokok','hewani','nabati','sayur','buah','susu') NULL",
+        "ALTER TABLE meal_plans ADD INDEX ix_meal_plans_school_id (school_id)",
+        "ALTER TABLE meal_plans ADD INDEX ix_meal_plans_beneficiary_group_id (beneficiary_group_id)",
         # B8: gerbang publikasi artikel. Semua artikel lama dianggap sudah
         # dipublikasikan supaya tidak hilang dari halaman publik.
         "ALTER TABLE articles ADD COLUMN status VARCHAR(12) NOT NULL DEFAULT 'published'",
@@ -257,7 +266,12 @@ def ensure_schema() -> None:
                 print(f"[db] migrasi diterapkan: {statement.split('ADD COLUMN ')[-1]}")
             except Exception as exc:  # noqa: BLE001
                 message = str(exc).lower()
-                if "1060" in message or "duplicate column" in message:
+                if (
+                    "1060" in message
+                    or "duplicate column" in message
+                    or "duplicate key name" in message
+                    or "1061" in message
+                ):
                     continue
                 raise
     print("[db] skema terbaru terverifikasi (termasuk kolom gizi & slot MBG v2.2)")

@@ -57,3 +57,11 @@ class FamilyProfileOut(BaseModel):
     family_count: int
     members: list[FamilyMemberOut]
     updated_at: datetime
+
+
+class PlanTargetsOut(BaseModel):
+    """Target gizi harian dari profil tersimpan, untuk rekap Meal Planner."""
+
+    daily_energy: float
+    daily_protein: float
+    daily_budget: float

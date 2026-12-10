@@ -7,18 +7,22 @@ Tersimpan di tabel `users` (nama, telepon) dan `profiles`
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, get_current_user_pending
 from app.core.security import hash_password, utcnow, verify_password
 from app.db.session import get_db
 from app.models.family import FamilyProfile
 from app.models.session import RefreshToken
-from app.models.user import User
+from app.models.sppg import SppgOfficer
+from app.models.user import User, UserRole
 from app.schemas.auth import (
     AccountOut,
     AccountUpdateRequest,
     PasswordChangeRequest,
+    SppgOfficerOut,
+    SppgProfileRequest,
 )
 
 router = APIRouter(prefix="/account", tags=["account"])
@@ -83,6 +87,40 @@ def update_account(
     db.commit()
     db.refresh(user)
     return _to_out(user, db.get(FamilyProfile, user.id))
+
+
+@router.put("/sppg-profile", response_model=SppgOfficerOut)
+def save_sppg_profile(
+    payload: SppgProfileRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_pending),
+) -> SppgOfficerOut:
+    """Lengkapi profil petugas SPPG setelah registrasi (akun masih pending)."""
+    if user.role != UserRole.PETUGAS_SPPG:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Hanya petugas SPPG yang dapat mengisi profil ini.",
+        )
+
+    nip = payload.nip.strip()
+    existing = db.scalar(select(SppgOfficer).where(SppgOfficer.nip == nip))
+    if existing is not None and existing.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="NIP petugas SPPG sudah terdaftar.",
+        )
+
+    officer = user.sppg_officer
+    if officer is None:
+        officer = SppgOfficer(user_id=user.id, nip=nip)
+        db.add(officer)
+    officer.nip = nip
+    officer.sppg_unit = payload.sppg_unit.strip()
+    officer.region = payload.region.strip()
+    officer.position = (payload.position or "").strip() or None
+    db.commit()
+    db.refresh(officer)
+    return SppgOfficerOut.model_validate(officer)
 
 
 @router.put("/password", status_code=status.HTTP_204_NO_CONTENT)

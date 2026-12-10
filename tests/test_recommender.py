@@ -231,7 +231,7 @@ def test_andil_waktu_makan_mengikuti_frekuensi(db):
     assert andil == [0.2, 0.1, 0.35, 0.1, 0.25]
     assert abs(sum(andil) - 1.0) < 1e-9
     assert [w['waktu'] for w in r['waktu_makan']] == [
-        'Sarapan', 'Selingan Pagi', 'Makan Siang', 'Selingan Sore', 'Makan Malam']
+        'Sarapan', 'Selingan', 'Makan Siang', 'Selingan', 'Makan Malam']
     # Selingan cukup satu menu; makan siang tetap yang terbesar.
     assert all(len(w['paket']) == 1 for w in r['waktu_makan']
                if w['waktu'].startswith('Selingan'))
@@ -243,6 +243,44 @@ def test_andil_waktu_makan_mengikuti_frekuensi(db):
         hasil = recommender.rekomendasi_keluarga(
             db, ProfilKeluargaIn(**{**KELUARGA_5, 'meals_per_day': n}))
         assert [w['andil'] for w in hasil['waktu_makan']] == pola
+
+
+def test_selingan_hanya_menu_berlabel(db):
+    """Slot selingan tidak boleh diisi menu utama (rendang, soto, nasi pecel)."""
+    r = recommender.rekomendasi_keluarga(
+        db, ProfilKeluargaIn(**{**KELUARGA_5, 'meals_per_day': 5}))
+    assert r['status'] == 'ok', r
+    selingan = [w for w in r['waktu_makan'] if w['slot'] in
+                ('selingan_pagi', 'selingan_sore')]
+    assert selingan, 'slot selingan hilang padahal dataset punya menu buah/susu'
+    for w in selingan:
+        assert len(w['paket']) == 1
+        menutup = set(w['paket'][0]['menutup'])
+        assert menutup <= {'buah', 'susu'}, (w['waktu'], menutup)
+
+
+def test_bobot_saw_per_tujuan(db):
+    """Tujuan gizi selain `seimbang` punya bobot sendiri dan berjumlah 1,0."""
+    bobot = recommender.BOBOT_GOAL
+    assert set(bobot) == {'hemat', 'tinggi-protein', 'rendah-lemak',
+                          'pangan-lokal'}
+    for tujuan, nilai in bobot.items():
+        assert abs(sum(nilai.values()) - 1.0) < 1e-9, tujuan
+        assert set(nilai) == {'N', 'A', 'M', 'L'}
+    # Urutan prioritas sesuai SKPL revisi.
+    assert bobot['hemat']['A'] > bobot['hemat']['N']
+    assert bobot['tinggi-protein']['N'] == 0.50
+    assert bobot['pangan-lokal']['L'] == 0.35
+    assert bobot['rendah-lemak']['N'] > bobot['rendah-lemak']['A']
+    # `seimbang` tetap memakai bobot admin (SystemConfig), bawaan 40/30/15/15.
+    bawaan = recommender.engine_data.bangun_snapshot(db, 'Kabupaten Madiun')['bobot']
+    assert bawaan == {'N': 0.40, 'A': 0.30, 'M': 0.15, 'L': 0.15}
+
+
+def test_tujuan_pangan_lokal_diterima_mesin(db):
+    r = recommender.rekomendasi_keluarga(
+        db, ProfilKeluargaIn(**{**KELUARGA_5, 'goal': 'pangan-lokal'}))
+    assert r['status'] == 'ok', r
 
 
 def test_anggaran_tidak_cukup_ditolak_dengan_angka(db):

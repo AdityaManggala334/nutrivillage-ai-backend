@@ -20,7 +20,7 @@ SLOT_URUTAN = ('pokok', 'hewani', 'nabati', 'sayur', 'buah', 'susu')
 #: Nama waktu makan dalam satu hari (FR-05 revisi: semua waktu makan penuh,
 #: bukan selingan setengah porsi). Indeks 0 = waktu makan pertama.
 WAKTU_MAKAN_LABEL = (
-    'Sarapan', 'Selingan Pagi', 'Makan Siang', 'Selingan Sore', 'Makan Malam',
+    'Sarapan', 'Selingan', 'Makan Siang', 'Selingan', 'Makan Malam',
 )
 
 #: Andil energi & anggaran tiap waktu makan, per jumlah waktu makan (jumlah = 1,0).

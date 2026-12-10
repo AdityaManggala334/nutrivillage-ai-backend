@@ -19,7 +19,7 @@ LevelSiswa = Literal['sd_1_3', 'sd_4_6', 'smp', 'sma', 'lainnya']
 #: Nama slot waktu makan yang dikenali mesin (urut waktu).
 MealSlot = Literal['sarapan', 'selingan_pagi', 'makan_siang', 'selingan_sore', 'makan_malam']
 #: Tujuan gizi Explore (FR-03): mengubah bobot SAW / batas lemak.
-Goal = Literal['hemat', 'seimbang', 'tinggi-protein', 'rendah-lemak']
+Goal = Literal['hemat', 'seimbang', 'tinggi-protein', 'rendah-lemak', 'pangan-lokal']
 SLOT_SEMUA: tuple[str, ...] = ('sarapan', 'selingan_pagi', 'makan_siang', 'selingan_sore', 'makan_malam')
 
 #: Alergen yang dikenali mesin. `santan` diturunkan ke `kelapa` oleh mesin.
@@ -153,6 +153,7 @@ class RingkasanPaket(BaseModel):
 
 class WaktuMakan(BaseModel):
     waktu: str
+    slot: str = ''
     anggaran_per_porsi: float
     paket: list[ItemPaket]
     ringkas: RingkasanPaket

@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     # bisa dipakai gratis oleh pihak luar saat API cloud berbayar tersambung.
     llm_require_auth: bool = True
 
+    # --- ImageKit (surat tugas SPPG) ----------------------------------------
+    # Kosong = unggah surat tugas nonaktif (endpoint membalas 503). File
+    # disimpan privat; akses admin memakai signed URL berumur 1 jam.
+    imagekit_private_key: str = ""
+    imagekit_public_key: str = ""
+    imagekit_url_endpoint: str = ""
+    imagekit_sppg_folder: str = "/sppg-documents"
+
     @property
     def is_production(self) -> bool:
         return self.environment.strip().lower() in {"production", "prod"}

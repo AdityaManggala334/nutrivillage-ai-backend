@@ -18,12 +18,14 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.models.enums import DayOfWeek, MealType
+from app.models.enums import DayOfWeek, MealType, MbgSlot, PriceStatus
 from app.models.planning import MealPlan, ShoppingList, ShoppingListItem
+from app.models.price import Price
 from app.models.recipe import Recipe
 from app.models.user import User
 from app.schemas.master import RecipeOut
 from app.schemas.planning import (
+    MealPlanCopyIn,
     MealPlanIn,
     MealPlanOut,
     MealPlanRemovedOut,
@@ -41,6 +43,34 @@ _DEFAULT_LIST_TITLE = "Daftar Belanja Pekan Ini (Senin - Minggu)"
 
 _DAY_ORDER: dict[DayOfWeek, int] = {day: index for index, day in enumerate(DayOfWeek)}
 _SLOT_ORDER: dict[MealType, int] = {slot: index for index, slot in enumerate(MealType)}
+#: Urutan komponen paket MBG (BGN: Isi Piringku + susu).
+_MBG_ORDER: dict[MbgSlot, int] = {slot: index for index, slot in enumerate(MbgSlot)}
+
+
+def _scope_filters(school_id: int | None, group_id: int | None) -> list:
+    """Filter cakupan: keluarga (NULL) atau paket MBG satu kelompok.
+
+    Baris keluarga dan baris SPPG berbagi tabel, jadi tiap kueri wajib memilih
+    salah satu cakupan — tanpa ini rencana satu sekolah ikut terbaca di pekan
+    keluarga.
+    """
+    if school_id is None and group_id is None:
+        return [MealPlan.school_id.is_(None), MealPlan.mbg_slot.is_(None)]
+    filters = []
+    if school_id is not None:
+        filters.append(MealPlan.school_id == school_id)
+    if group_id is not None:
+        filters.append(MealPlan.beneficiary_group_id == group_id)
+    return filters
+
+
+def _sort_key(row: MealPlan) -> tuple[int, int, int, int]:
+    return (
+        _DAY_ORDER.get(row.day_of_week, 99),
+        _MBG_ORDER.get(row.mbg_slot, 99) if row.mbg_slot else 0,
+        _SLOT_ORDER.get(row.meal_type, 99),
+        row.id,
+    )
 
 
 # --------------------------------------------------------------------- #
@@ -62,27 +92,30 @@ def _meal_out(entry: MealPlan, recipes: dict[int, Recipe]) -> MealPlanOut:
         slot=entry.meal_type,
         note=entry.note or "",
         recipe=RecipeOut.model_validate(recipe) if recipe is not None else None,
+        school_id=entry.school_id,
+        group_id=entry.beneficiary_group_id,
+        mbg_slot=entry.mbg_slot,
     )
 
 
 @router.get("/meal-plans", response_model=list[MealPlanOut])
 def list_meal_plans(
     week_id: str = _DEFAULT_WEEK,
+    school_id: int | None = None,
+    group_id: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[MealPlanOut]:
     rows = (
         db.query(MealPlan)
-        .filter(MealPlan.user_id == user.id, MealPlan.week_id == week_id)
+        .filter(
+            MealPlan.user_id == user.id,
+            MealPlan.week_id == week_id,
+            *_scope_filters(school_id, group_id),
+        )
         .all()
     )
-    rows.sort(
-        key=lambda row: (
-            _DAY_ORDER.get(row.day_of_week, 99),
-            _SLOT_ORDER.get(row.meal_type, 99),
-            row.id,
-        )
-    )
+    rows.sort(key=_sort_key)
     recipes = _recipe_map(db, {row.recipe_id for row in rows if row.recipe_id})
     return [_meal_out(row, recipes) for row in rows]
 
@@ -97,7 +130,7 @@ def assign_meal_plan(
     if recipe is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resep tidak ditemukan")
 
-    # Upsert: satu resep per (pengguna, pekan, hari, waktu makan).
+    # Upsert: satu resep per (pengguna, pekan, hari, waktu makan, komponen MBG).
     (
         db.query(MealPlan)
         .filter(
@@ -105,6 +138,10 @@ def assign_meal_plan(
             MealPlan.week_id == payload.week_id,
             MealPlan.day_of_week == payload.day,
             MealPlan.meal_type == payload.slot,
+            *_scope_filters(payload.school_id, payload.group_id),
+            MealPlan.mbg_slot == payload.mbg_slot
+            if payload.mbg_slot is not None
+            else MealPlan.mbg_slot.is_(None),
         )
         .delete(synchronize_session=False)
     )
@@ -116,11 +153,88 @@ def assign_meal_plan(
         meal_type=payload.slot,
         week_id=payload.week_id,
         note=payload.note.strip() or None,
+        school_id=payload.school_id,
+        beneficiary_group_id=payload.group_id,
+        mbg_slot=payload.mbg_slot,
     )
     db.add(entry)
     db.commit()
     db.refresh(entry)
     return _meal_out(entry, {int(recipe.id): recipe})
+
+
+@router.post("/meal-plans/copy", response_model=list[MealPlanOut])
+def copy_meal_plan_day(
+    payload: MealPlanCopyIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[MealPlanOut]:
+    """Salin seluruh menu satu hari ke hari lain (timpa hari tujuan).
+
+    Dilakukan dalam satu transaksi: bila penyalinan gagal, jadwal hari tujuan
+    tidak tertinggal setengah jadi.
+    """
+    if payload.from_day == payload.to_day:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Hari asal dan hari tujuan harus berbeda",
+        )
+
+    source = (
+        db.query(MealPlan)
+        .filter(
+            MealPlan.user_id == user.id,
+            MealPlan.week_id == payload.week_id,
+            MealPlan.day_of_week == payload.from_day,
+            *_scope_filters(payload.school_id, payload.group_id),
+        )
+        .all()
+    )
+    if not source:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Hari asal belum punya menu untuk disalin",
+        )
+
+    (
+        db.query(MealPlan)
+        .filter(
+            MealPlan.user_id == user.id,
+            MealPlan.week_id == payload.week_id,
+            MealPlan.day_of_week == payload.to_day,
+            *_scope_filters(payload.school_id, payload.group_id),
+        )
+        .delete(synchronize_session=False)
+    )
+    for entry in source:
+        db.add(
+            MealPlan(
+                user_id=user.id,
+                recipe_id=entry.recipe_id,
+                day_of_week=payload.to_day,
+                meal_type=entry.meal_type,
+                week_id=payload.week_id,
+                note=entry.note,
+                school_id=entry.school_id,
+                beneficiary_group_id=entry.beneficiary_group_id,
+                mbg_slot=entry.mbg_slot,
+            )
+        )
+    db.commit()
+
+    rows = (
+        db.query(MealPlan)
+        .filter(
+            MealPlan.user_id == user.id,
+            MealPlan.week_id == payload.week_id,
+            MealPlan.day_of_week == payload.to_day,
+            *_scope_filters(payload.school_id, payload.group_id),
+        )
+        .all()
+    )
+    rows.sort(key=_sort_key)
+    recipes = _recipe_map(db, {row.recipe_id for row in rows if row.recipe_id})
+    return [_meal_out(row, recipes) for row in rows]
 
 
 @router.delete("/meal-plans", response_model=MealPlanRemovedOut)
@@ -193,27 +307,79 @@ def _list_out(db: Session, shopping_list: ShoppingList) -> ShoppingListOut:
     )
 
 
-def _aggregate(recipes: list[Recipe]) -> list[tuple[str, str, float, float]]:
-    """Jumlahkan bahan per (nama, satuan) seperti pada versi sebelumnya."""
+def _aggregate(db: Session, recipes: list[Recipe]) -> list[tuple[str, str, float, float]]:
+    """Jumlahkan bahan per (nama, satuan) seperti pada versi sebelumnya.
+
+    Harga baris resep bisa 0 (impor dataset tidak mengisinya). Bila begitu,
+    harga dihitung dari harga bahan terbaru yang sudah disetujui: gram/1000 ×
+    harga per kg. Tanpa ini daftar belanja selalu Rp 0.
+    """
+    bahan_ids = {
+        int(item.ingredient_id)
+        for recipe in recipes
+        for item in recipe.ingredients
+        if item.ingredient_id
+    }
+    harga_kg = _harga_bahan(db, bahan_ids)
     agg: dict[tuple[str, str], list[float]] = {}
     for recipe in recipes:
         for item in recipe.ingredients:
             quantity = float(item.quantity)
             if quantity <= 0:
                 continue
+            harga = float(item.estimated_price or 0)
+            if harga <= 0 and item.unit == "g" and item.ingredient_id:
+                per_kg = harga_kg.get(int(item.ingredient_id))
+                if per_kg:
+                    harga = quantity / 1000 * per_kg
             bucket = agg.setdefault((item.name, item.unit), [0.0, 0.0])
             bucket[0] += quantity
-            bucket[1] += float(item.estimated_price)
+            bucket[1] += harga
     return [
         (name, unit, quantity, price)
         for (name, unit), (quantity, price) in agg.items()
     ]
 
 
-def _week_recipes(db: Session, user: User, week_id: str) -> list[Recipe]:
+def _harga_bahan(db: Session, ingredient_ids: set[int]) -> dict[int, float]:
+    """Harga per kg terbaru yang sudah disetujui, dipetakan per bahan.
+
+    Sebagian bahan (santan, minyak) hanya punya harga per liter. 1 liter
+    dianggap 1 kg — cukup untuk estimasi rupiah; satuan ml/densitas resmi
+    perlu tabel konversi sendiri.
+    """
+    if not ingredient_ids:
+        return {}
+    rows = (
+        db.query(Price)
+        .filter(
+            Price.ingredient_id.in_(ingredient_ids),
+            Price.status == PriceStatus.APPROVED,
+            Price.unit.in_(("kg", "liter", "l")),
+        )
+        .order_by(Price.recorded_date.desc(), Price.id.desc())
+        .all()
+    )
+    harga: dict[int, float] = {}
+    for row in rows:
+        harga.setdefault(int(row.ingredient_id), float(row.price))
+    return harga
+
+
+def _week_recipes(
+    db: Session,
+    user: User,
+    week_id: str,
+    school_id: int | None = None,
+    group_id: int | None = None,
+) -> list[Recipe]:
     entries = (
         db.query(MealPlan)
-        .filter(MealPlan.user_id == user.id, MealPlan.week_id == week_id)
+        .filter(
+            MealPlan.user_id == user.id,
+            MealPlan.week_id == week_id,
+            *_scope_filters(school_id, group_id),
+        )
         .all()
     )
     recipe_ids = {entry.recipe_id for entry in entries if entry.recipe_id}
@@ -231,17 +397,21 @@ def _apply_recipes(
 ) -> ShoppingList:
     shopping_list = _ensure_list(db, user)
 
+    # Centang dipertahankan untuk bahan yang masih ada di jadwal baru.
+    # Catatan belanja tidak disentuh: itu tulisan pengguna, bukan turunan jadwal.
+    previous_checked = {
+        (item.name, item.unit): bool(item.checked) for item in shopping_list.items
+    }
     if replace:
         for item in list(shopping_list.items):
             db.delete(item)
-        shopping_list.notes = None
         shopping_list.title = _DEFAULT_LIST_TITLE
         db.flush()
         existing: dict[tuple[str, str], ShoppingListItem] = {}
     else:
         existing = {(item.name, item.unit): item for item in shopping_list.items}
 
-    for name, unit, quantity, price in _aggregate(recipes):
+    for name, unit, quantity, price in _aggregate(db, recipes):
         found = existing.get((name, unit))
         if found is not None:
             found.quantity = float(found.quantity) + quantity
@@ -254,7 +424,7 @@ def _apply_recipes(
                     unit=unit,
                     quantity=quantity,
                     estimated_price=price,
-                    checked=False,
+                    checked=previous_checked.get((name, unit), False),
                 )
             )
 
@@ -302,7 +472,9 @@ def generate_shopping_list(
             )
         shopping_list = _apply_recipes(db, user, [recipe], replace=False)
     elif payload.week_id is not None:
-        recipes = _week_recipes(db, user, payload.week_id)
+        recipes = _week_recipes(
+            db, user, payload.week_id, payload.school_id, payload.group_id
+        )
         shopping_list = _apply_recipes(db, user, recipes, replace=True)
     else:
         raise HTTPException(
