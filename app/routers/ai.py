@@ -213,6 +213,8 @@ def ai_explain_plan(
         protein_pct=payload.protein_pct,
         daftar_menu=tuple(payload.daftar_menu),
         n_waktu_makan=payload.n_waktu_makan,
+        kelompok=payload.kelompok,
+        jumlah_siswa=payload.jumlah_penerima,
     )
     hasil = llm.generate_plan_explanation(context)
     return AiExplainResponse(

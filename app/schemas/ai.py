@@ -73,6 +73,10 @@ class AiExplainPlanRequest(BaseModel):
     di layar, sehingga narasi tidak bisa berbeda dengan tampilan.
     """
     n_waktu_makan: int = Field(ge=1, le=5)
+    # Konteks SPPG (opsional): bila diisi, narasi menjelaskan satu porsi MBG
+    # untuk kelompok penerima manfaat, bukan rencana harian keluarga.
+    kelompok: str | None = Field(default=None, max_length=80)
+    jumlah_penerima: int | None = Field(default=None, ge=1, le=100000)
     energi_pct: float | None = Field(default=None, ge=0, le=500)
     protein_pct: float | None = Field(default=None, ge=0, le=500)
     total_biaya: float | None = Field(default=None, ge=0)

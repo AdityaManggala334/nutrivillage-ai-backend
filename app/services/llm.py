@@ -283,9 +283,20 @@ class PlanContext:
     protein_pct: float | None = None
     daftar_menu: tuple[str, ...] = ()
     n_waktu_makan: int = 0
+    # Paket MBG SPPG: satu porsi untuk satu kelompok penerima, bukan sehari keluarga.
+    kelompok: str | None = None
+    jumlah_siswa: int | None = None
+    target_kcal: float | None = None
+    target_protein: float | None = None
+
+    @property
+    def is_sppg(self) -> bool:
+        return self.kelompok is not None
 
 
 def _plan_prompt(context: PlanContext) -> str:
+    if context.is_sppg:
+        return _plan_prompt_sppg(context)
     lines = [
         f"Paket makan {context.n_waktu_makan} waktu untuk satu hari keluarga.",
         "Menu per waktu makan:",
@@ -307,8 +318,64 @@ def _plan_prompt(context: PlanContext) -> str:
     return "\n".join(lines)
 
 
+def _plan_prompt_sppg(context: PlanContext) -> str:
+    """Prompt paket MBG: satu porsi untuk satu kelompok penerima manfaat."""
+    lines = [
+        f"Paket Makan Bergizi Gratis (MBG) untuk {context.kelompok}.",
+        "Ini SATU porsi sekali makan, bukan rencana harian keluarga.",
+    ]
+    if context.jumlah_siswa:
+        lines.append(f"Jumlah penerima: {context.jumlah_siswa} siswa")
+    if context.daftar_menu:
+        lines.append("Komponen paket:")
+        lines.extend(f"- {row}" for row in context.daftar_menu[:6])
+    if context.energi_pct is not None:
+        lines.append(f"Pemenuhan energi: {context.energi_pct:.0f}% dari target porsi")
+    if context.protein_pct is not None:
+        lines.append(f"Pemenuhan protein: {context.protein_pct:.0f}% dari target porsi")
+    if context.total_biaya is not None:
+        lines.append(f"Biaya bahan: {_rupiah(context.total_biaya)} per porsi")
+    if context.anggaran is not None:
+        lines.append(f"Anggaran: {_rupiah(context.anggaran)} per porsi")
+    lines.append(
+        "Tulis 2-3 kalimat untuk petugas SPPG: mengapa paket ini memenuhi target "
+        "gizi kelompok tersebut dan tetap dalam anggaran. Sebutkan komponen "
+        "utamanya tanpa mengarang angka di luar data di atas."
+    )
+    return "\n".join(lines)
+
+
+def _plan_fallback_sppg(context: PlanContext) -> str:
+    """Fallback narasi paket MBG, satu porsi untuk satu kelompok penerima."""
+    kalimat = [
+        f"Paket MBG untuk {context.kelompok} ini disusun sebagai satu porsi sekali "
+        "makan, bukan rencana harian keluarga."
+    ]
+    if context.energi_pct is not None:
+        protein = f" dan {context.protein_pct:.0f}% protein" if context.protein_pct else ""
+        kalimat.append(
+            f"Energinya mencapai sekitar {context.energi_pct:.0f}% target porsi{protein}."
+        )
+    if context.total_biaya is not None and context.anggaran is not None:
+        status = "masih dalam" if context.total_biaya <= context.anggaran else "sedikit di atas"
+        kalimat.append(
+            f"Biaya bahan {_rupiah(context.total_biaya)} per porsi, {status} pagu "
+            f"{_rupiah(context.anggaran)} per porsi."
+        )
+    if context.daftar_menu:
+        kunci = ", ".join(row.split(":")[-1].strip() for row in context.daftar_menu[:3])
+        kalimat.append(f"Komponen utamanya {kunci}.")
+    kalimat.append(
+        "Semua komponen wajib tetap tersedia agar gizi seimbang dan petugas dapat "
+        "menjalankannya sesuai pagu BGN."
+    )
+    return " ".join(kalimat)
+
+
 def plan_fallback(context: PlanContext) -> str:
     """Narasi pengganti bila LLM tidak tersedia (tetap informatif)."""
+    if context.is_sppg:
+        return _plan_fallback_sppg(context)
     kalimat = [
         f"Paket {context.n_waktu_makan} waktu makan ini disusun agar memenuhi "
         "kebutuhan gizi harian keluarga dengan biaya terkendali."
