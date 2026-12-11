@@ -37,7 +37,7 @@ from app.models.recipe import (  # noqa: E402
 from app.models.standard import AnthropometryStandard, NutritionStandard  # noqa: E402
 from app.models.user import User, UserRole  # noqa: E402
 from app.routers.planning import (  # noqa: E402
-    _aggregate, _apply_recipes, _list_out, copy_meal_plan_day,
+    _aggregate, _apply_recipes, _list_out, _scope_filters, copy_meal_plan_day,
 )
 from app.schemas.planning import MealPlanCopyIn  # noqa: E402
 from app.services.dataset_import import impor_teks  # noqa: E402
@@ -164,3 +164,11 @@ def test_perbarui_daftar_menyimpan_centang_dan_catatan(db, user):
     hasil = _list_out(db, _apply_recipes(db, user, resep, replace=True))
     assert hasil.note == "beli di Pasar Sleko"
     assert {(i.name, i.unit): i.checked for i in hasil.items}[kunci] is True
+
+
+def test_scope_sppg_mengabaikan_jadwal_keluarga():
+    """Ringkasan dashboard memakai scope=sppg: hanya baris paket MBG."""
+    sppg = " AND ".join(str(f) for f in _scope_filters(None, None, sppg_only=True))
+    keluarga = " AND ".join(str(f) for f in _scope_filters(None, None))
+    assert "school_id IS NOT NULL" in sppg
+    assert "school_id IS NULL" in keluarga and "mbg_slot IS NULL" in keluarga

@@ -47,14 +47,19 @@ _SLOT_ORDER: dict[MealType, int] = {slot: index for index, slot in enumerate(Mea
 _MBG_ORDER: dict[MbgSlot, int] = {slot: index for index, slot in enumerate(MbgSlot)}
 
 
-def _scope_filters(school_id: int | None, group_id: int | None) -> list:
+def _scope_filters(
+    school_id: int | None, group_id: int | None, sppg_only: bool = False
+) -> list:
     """Filter cakupan: keluarga (NULL) atau paket MBG satu kelompok.
 
     Baris keluarga dan baris SPPG berbagi tabel, jadi tiap kueri wajib memilih
     salah satu cakupan — tanpa ini rencana satu sekolah ikut terbaca di pekan
-    keluarga.
+    keluarga. ``sppg_only`` dipakai ringkasan dashboard: semua paket MBG milik
+    pengguna, tanpa mengikutkan jadwal keluarga.
     """
     if school_id is None and group_id is None:
+        if sppg_only:
+            return [MealPlan.school_id.isnot(None)]
         return [MealPlan.school_id.is_(None), MealPlan.mbg_slot.is_(None)]
     filters = []
     if school_id is not None:
@@ -103,6 +108,7 @@ def list_meal_plans(
     week_id: str = _DEFAULT_WEEK,
     school_id: int | None = None,
     group_id: int | None = None,
+    scope: str | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[MealPlanOut]:
@@ -111,7 +117,7 @@ def list_meal_plans(
         .filter(
             MealPlan.user_id == user.id,
             MealPlan.week_id == week_id,
-            *_scope_filters(school_id, group_id),
+            *_scope_filters(school_id, group_id, sppg_only=scope == "sppg"),
         )
         .all()
     )
