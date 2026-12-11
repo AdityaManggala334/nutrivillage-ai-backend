@@ -257,6 +257,12 @@ def ensure_schema() -> None:
         # B8: gerbang publikasi artikel. Semua artikel lama dianggap sudah
         # dipublikasikan supaya tidak hilang dari halaman publik.
         "ALTER TABLE articles ADD COLUMN status VARCHAR(12) NOT NULL DEFAULT 'published'",
+        # Surat tugas SPPG (ImageKit). Tanpa kolom ini, login gagal 500 karena
+        # UserOut selalu memuat relasi sppg_officer.
+        "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_file_id VARCHAR(255) NULL",
+        "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_path VARCHAR(500) NULL",
+        "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_name VARCHAR(255) NULL",
+        "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_uploaded_at DATETIME NULL",
     ]
     with engine.connect() as conn:
         for statement in statements:
