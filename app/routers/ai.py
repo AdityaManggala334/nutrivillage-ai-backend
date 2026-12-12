@@ -116,13 +116,17 @@ def ai_explain_by_id(
             status_code=status.HTTP_404_NOT_FOUND, detail="Menu tidak ditemukan."
         )
 
-    # 1) Cache baca: penjelasan terakhir untuk menu ini.
-    cache = (
-        db.query(LlmExplanation)
-        .filter(LlmExplanation.recipe_id == recipe.id)
-        .order_by(LlmExplanation.created_at.desc(), LlmExplanation.id.desc())
-        .first()
-    )
+    # 1) Cache baca: penjelasan terakhir untuk menu ini. Cache tidak menyimpan
+    # audiens, jadi permintaan dengan konteks audiens (mis. petugas SPPG)
+    # melewatinya agar tidak menerima narasi untuk keluarga.
+    cache = None
+    if not payload.audience:
+        cache = (
+            db.query(LlmExplanation)
+            .filter(LlmExplanation.recipe_id == recipe.id)
+            .order_by(LlmExplanation.created_at.desc(), LlmExplanation.id.desc())
+            .first()
+        )
     if cache is not None:
         return AiExplainResponse(
             explanation=cache.explanation_text,
@@ -154,7 +158,11 @@ def ai_explain_by_id(
     )
     hasil = llm.generate_explanation(context)
 
-    saved_id = _save_explanation(db, recipe.id, hasil.text, hasil.model)
+    # Jangan timpa cache bersama dengan narasi bersasaran tertentu; nanti
+    # pengguna keluarga bisa menerima teks untuk petugas SPPG.
+    saved_id = None
+    if not payload.audience:
+        saved_id = _save_explanation(db, recipe.id, hasil.text, hasil.model)
     return AiExplainResponse(
         explanation=hasil.text,
         model=hasil.model,
