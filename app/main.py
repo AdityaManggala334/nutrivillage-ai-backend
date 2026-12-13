@@ -92,6 +92,11 @@ app.include_router(impor.router, prefix=settings.api_prefix)
 app.include_router(lapangan.router, prefix=settings.api_prefix)
 
 
-@app.get("/health", tags=["meta"])
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["meta"])
 def health() -> dict[str, str]:
     return {"status": "ok", "service": settings.app_name}
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def root() -> dict[str, str]:
+    return {"status": "ok", "service": settings.app_name, "health": "/health"}
