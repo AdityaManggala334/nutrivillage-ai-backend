@@ -103,9 +103,10 @@ sudah ada (**30 tabel**), dibuat otomatis oleh `scripts/init_db.py`
 (SQLAlchemy `create_all`). DDL dokumentasi: `db/schema.sql`
 (dihasilkan `scripts/export_schema.py`).
 
-Data katalog awal (bahan, resep, gizi resep, harga, musim, komoditas lokal,
-keamanan pangan, artikel, notifikasi, bobot SAW) di-seed dari dataset aplikasi
-oleh `app/db/seed_catalog.py`.
+Data acuan wajib (wilayah dan bobot SAW) di-seed oleh
+`app/db/seed_reference.py` lewat `scripts/init_db.py`. Data katalog/resep/bahan
+diisi dari dataset final melalui script import di `scripts/` (tidak ada seed
+katalog mock di repository).
 
 Contoh tabel: `profiles`, `family_members`, `regions`, `ingredients`,
 `nutrition_facts`, `prices`, `price_verifications`, `price_history`,
@@ -116,7 +117,6 @@ Contoh tabel: `profiles`, `family_members`, `regions`, `ingredients`,
 
 ## Fase berikutnya
 
-- Endpoint API per FR (FR-02 s.d. FR-10) untuk mengelola/membaca tabel di atas
-  (saat ini tabel sudah ada; halaman web sebagian masih memakai data mock).
-- Integrasi frontend dari mock → API.
+- Endpoint API per FR (FR-02 s.d. FR-10) untuk mengelola/membaca tabel di atas.
+- Integrasi frontend ke API.
 - Mesin rekomendasi SAW (Python) dengan bobot dari `system_config`.

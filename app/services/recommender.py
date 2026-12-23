@@ -12,11 +12,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.catalog import Ingredient
 from app.schemas.recommendation import (
     DaftarBelanja, DaftarBelanjaBaris, ProfilKeluargaIn, ProfilSekolahIn,
 )
+from app.services import data_quality as dq
 from app.services import engine_data, nutrition_core as core
 
 #: FR-03: tujuan gizi mengubah bobot SAW; rendah-lemak menyaring lemak.
@@ -57,6 +60,18 @@ ANGGARAN_BGN = {'sd_1_3': 8000.0, 'sd_4_6': 10000.0, 'smp': 10000.0, 'sma': 1000
 PORSI_HARIAN = 3.0
 
 
+
+def _kandidat_ranking(snapshot: dict) -> list:
+    """Gate final: hanya DEVELOPMENT_CALCULATION yang boleh memengaruhi ranking.
+
+    Data legacy (tanpa eligibility_resep) tetap memakai perilaku lama.
+    QUARANTINED sudah disaring engine_data; DISPLAY_ONLY tidak boleh ranking.
+    """
+    values = list(snapshot['menu'].values())
+    if any(m.get('eligibility_resep') for m in values):
+        return [m for m in values if m.get('eligibility_resep') == 'DEVELOPMENT_CALCULATION']
+    return values
+
 def _slot_wajib(alergi, include_susu=True):
     slots = list(core.SLOT_URUTAN)
     if not include_susu or 'susu' in alergi:
@@ -64,14 +79,81 @@ def _slot_wajib(alergi, include_susu=True):
     return slots
 
 
-def _target_waktu(info, andil):
-    """Target per porsi dewasa untuk satu waktu makan sesuai andilnya."""
-    faktor = info['faktor'] or 1.0
+def _target_waktu(info, share):
+    """Target per porsi dewasa untuk satu sesi; faktor wajib valid."""
+    faktor = core.validasi_faktor(info.get('faktor'))
     return (
-        info['energi'] * andil / faktor,
-        info['protein'] * andil / faktor,
-        {k: v * andil / faktor for k, v in info['mikro'].items()},
+        info['energi'] * share / faktor,
+        info['protein'] * share / faktor,
+        {k: v * share / faktor for k, v in info['mikro'].items()},
     )
+
+
+def _komposisi_meta(m) -> list[dict]:
+    """Metadata komponen bahan untuk respons; tidak mengubah angka."""
+    return [
+        {
+            'ingredient_id': b.get('ingredient_id'),
+            'nama_bahan': b.get('nama_bahan'),
+            'gram': b.get('gram'),
+            'satuan': b.get('satuan'),
+            'konversi_volume_1_1': b.get('konversi_volume_1_1', False),
+            'data_status': b.get('data_status'),
+            'source_data': b.get('source_data'),
+            'condition': b.get('condition'),
+            'identity_status': b.get('identity_status'),
+            'density_g_per_ml': b.get('density_g_per_ml'),
+            'basis': b.get('basis'),
+            'estimation_method': b.get('estimation_method'),
+            'source': b.get('source'),
+            'record_data_status': b.get('record_data_status'),
+            'cooking_method': b.get('cooking_method'),
+            'gizi_meta': b.get('gizi_meta') or {},
+            'varian_terpilih': b.get('varian_terpilih'),
+            'alergen_bukti': b.get('alergen_bukti') or [],
+            'ketersediaan_lokal': b.get('ketersediaan_lokal'),
+            'ketersediaan_musim': b.get('ketersediaan_musim'),
+        }
+        for b in (m.get('komposisi') or [])
+    ]
+
+
+def _meta_dari_sumber(m, k_engine, nilai=None) -> dict:
+    meta = (m.get('gizi_meta') or {}).get(k_engine)
+    if isinstance(meta, dict):
+        return meta
+    # Snapshot uji lama tanpa metadata: status jujur default unverified.
+    hilang = set(m.get('gizi_tidak_tersedia') or ())
+    if nilai is None or k_engine in hilang:
+        status = 'unknown'
+    else:
+        status = 'unverified'
+    return {'value': None if status == 'unknown' else nilai, 'status': status}
+
+
+def _meta_paket(paket, menu_sumber, nilai_map, kunci_daftar) -> dict:
+    hasil = {}
+    for k_engine in kunci_daftar:
+        metas, komponen = [], []
+        for p in paket:
+            menu = (menu_sumber or {}).get(str(p.get('menu_id'))) or {}
+            gm = (p.get('gizi_meta') or {}).get(k_engine)
+            if not gm:
+                gm = _meta_dari_sumber(menu, k_engine, menu.get(k_engine))
+            metas.append(gm)
+            komponen.append({
+                'recipe_id': p.get('menu_id'),
+                'nama_menu': p.get('nama_menu'),
+                'status': gm.get('status'),
+                'source': gm.get('source'),
+                'source_ref': gm.get('source_ref'),
+                'source_url': gm.get('source_url'),
+                'estimation_method': gm.get('estimation_method'),
+                'record_data_status': gm.get('record_data_status'),
+            })
+        hasil[k_engine] = dq.agregasi_nutrien(
+            metas, nilai=nilai_map.get(k_engine), komponen=komponen)
+    return hasil
 
 
 def _item(m) -> dict:
@@ -86,6 +168,12 @@ def _item(m) -> dict:
         'score_nutrition': m['skor']['N'], 'score_budget': m['skor']['A'],
         'score_seasonal': m['skor']['M'], 'score_local': m['skor']['L'],
         'score_total': m['skor']['SAW'],
+        # Metadata kualitas/provenansi aditif.
+        'gizi_meta': m.get('gizi_meta') or {},
+        'alergen_meta': m.get('alergen_meta') or {},
+        'ketersediaan_meta': m.get('ketersediaan_meta') or {},
+        'sumber_meta': m.get('sumber_meta') or {},
+        'komposisi_meta': _komposisi_meta(m),
     }
 
 
@@ -103,12 +191,18 @@ def _rakit_selingan(layak, anggaran, tk, tp, mikro, bobot, preferences, dipakai)
               and m['slot'] and set(m['slot']) <= SLOT_SELINGAN_RINGAN]
     kandidat = berlabel or ringan
     if not kandidat:
-        return [], {'lewati': True,
-                    'alasan': 'belum ada menu berlabel Camilan/Minuman'}
+        return [], {'lewati': True, 'tidak_terjangkau': False,
+                    'alasan': 'belum ada menu berlabel Camilan/Minuman',
+                    'slot_ditinggalkan': []}
     dinilai = core.skor_slot(kandidat, tk, tp, mikro, anggaran, bobot,
                              preferences, dipakai)
     muat = [m for m in dinilai if m['biaya'] <= anggaran]
-    pilih = muat[0] if muat else dinilai[0]
+    if not muat:
+        # Jangan paksa kandidat mahal ketika tak ada yang muat plafon sesi.
+        return [], {'lewati': True, 'tidak_terjangkau': True,
+                    'alasan': 'tidak ada kandidat selingan yang terjangkau',
+                    'slot_ditinggalkan': []}
+    pilih = muat[0]
     paket = [{
         'slot': 'selingan', 'menu_id': pilih['menu_id'],
         'nama_menu': pilih['nama_menu'], 'menutup': sorted(pilih['slot']),
@@ -120,6 +214,11 @@ def _rakit_selingan(layak, anggaran, tk, tp, mikro, bobot, preferences, dipakai)
         'gula_g': round(pilih['gula_g'], 1), 'natrium_mg': round(pilih['natrium_mg']),
         'skor': {k: round(pilih[k], 3) for k in ('N', 'A', 'M', 'L', 'SAW')},
         'alergen': list(pilih['alergen']),
+        'gizi_meta': pilih.get('gizi_meta') or {},
+        'alergen_meta': pilih.get('alergen_meta') or {},
+        'ketersediaan_meta': pilih.get('ketersediaan_meta') or {},
+        'sumber_meta': pilih.get('sumber_meta') or {},
+        'komposisi_meta': _komposisi_meta(pilih),
     }]
     return paket, {'slot_ditinggalkan': []}
 
@@ -142,11 +241,195 @@ def _paket_dengan_cadangan(layak, slots, anggaran, tk, tp, mikro, bobot,
     return [], catatan, ()
 
 
+def _gizi_hilang(paket, menu_asal):
+    hilang = set()
+    for p in paket:
+        menu = menu_asal.get(p.get('menu_id')) or {}
+        hilang |= set(menu.get('gizi_tidak_tersedia') or ())
+    return hilang
+
+
+def _lengkapi_meta_ringkas(ringkas, paket, menu_sumber):
+    nilai_map = {
+        'kalori': ringkas.get('total_kcal'),
+        'protein': ringkas.get('total_protein'),
+        'gula_g': ringkas.get('gula_g'),
+        'natrium_mg': ringkas.get('natrium_mg'),
+    }
+    ringkas = {**ringkas, 'gizi_meta': _meta_paket(
+        paket, menu_sumber, nilai_map,
+        ('kalori', 'protein', 'gula_g', 'natrium_mg')),
+        'ketersediaan_meta': {
+            'lokal': {
+                'komponen': [
+                    {
+                        'recipe_id': p.get('menu_id'),
+                        'nama_menu': p.get('nama_menu'),
+                        **(p.get('ketersediaan_meta') or {}).get('lokal', {}),
+                    }
+                    for p in paket
+                ],
+            },
+            'musim': {
+                'komponen': [
+                    {
+                        'recipe_id': p.get('menu_id'),
+                        'nama_menu': p.get('nama_menu'),
+                        **(p.get('ketersediaan_meta') or {}).get('musim', {}),
+                    }
+                    for p in paket
+                ],
+            },
+            'terpisah_dari_kualitas_gizi': True,
+        }}
+    return ringkas
+
+
+def _ringkas_sesi(paket, cap, tk, tp, gizi_hilang, menu_sumber=None):
+    ringkas = core.ringkas_paket(paket, cap, tk, tp)
+    if 'kalori' in gizi_hilang:
+        ringkas = {**ringkas, 'total_kcal': None, 'pct_kcal': None,
+                   'gula_pct_energi': None}
+    if 'protein' in gizi_hilang:
+        ringkas = {**ringkas, 'total_protein': None, 'pct_protein': None}
+    return _lengkapi_meta_ringkas(ringkas, paket, menu_sumber)
+
+
+def _evaluasi_energi(ringkas, target_energi_kcal, faktor, lengkap):
+    if not lengkap:
+        return 'data_tidak_lengkap', None, None
+    aktual = round(ringkas['total_kcal'] * faktor, 2)
+    if aktual >= target_energi_kcal:
+        return 'terpenuhi', aktual, 0.0
+    shortfall = round(target_energi_kcal - aktual, 2)
+    if shortfall <= 0:
+        shortfall = target_energi_kcal - aktual
+    return 'tidak_terpenuhi', aktual, shortfall
+
+
+#: Nutrisi harian yang diagregasi. Nilai menu snapshot adalah per ekuivalen;
+#: faktor keluarga diterapkan sekali setelah semua sesi dijumlahkan.
+_NUTRISI_HARIAN = (
+    ('energi', 'kalori', 'aktual_energi_kcal', 'status_energi'),
+    ('protein', 'protein', 'aktual_protein_g', 'status_protein'),
+    ('karbohidrat', 'karbohidrat', 'aktual_karbohidrat_g', 'status_karbohidrat'),
+    ('lemak', 'lemak', 'aktual_lemak_g', 'status_lemak'),
+    ('serat', 'serat', 'aktual_serat_g', 'status_serat'),
+)
+
+
+def _agregasi_nutrisi_harian(waktu_makan, snapshot, faktor, target_energi,
+                             target_protein):
+    """Agregasi numerik nutrisi harian dari seluruh sesi ``waktu_makan``.
+
+    Ini BUKAN klaim gizi terverifikasi: status hanya menunjukkan kelengkapan
+    nilai numerik dari snapshot yang tersedia. ``faktor`` keluarga diterapkan
+    satu kali setelah total per ekuivalen seluruh sesi dijumlahkan.
+    """
+    faktor = core.validasi_faktor(faktor)
+    total = {k: 0.0 for k, *_ in _NUTRISI_HARIAN}
+    ada_data = {k: False for k, *_ in _NUTRISI_HARIAN}
+    ada_hilang = {k: False for k, *_ in _NUTRISI_HARIAN}
+    menu_sumber = snapshot.get('menu') or {}
+
+    for sesi in waktu_makan or []:
+        paket = sesi.get('paket') or []
+        if not paket:
+            # Sesi terpilih tanpa paket tidak boleh dihitung sebagai nol.
+            for k, *_ in _NUTRISI_HARIAN:
+                ada_hilang[k] = True
+            continue
+        for item in paket:
+            menu = menu_sumber.get(str(item.get('recipe_id')))
+            hilang_menu = set((menu or {}).get('gizi_tidak_tersedia') or ())
+            for k, kunci_menu, _field, _status in _NUTRISI_HARIAN:
+                nilai = (menu or {}).get(kunci_menu)
+                if menu is None or nilai is None or kunci_menu in hilang_menu:
+                    ada_hilang[k] = True
+                else:
+                    total[k] += float(nilai)
+                    ada_data[k] = True
+
+    hasil = {}
+    for k, _kunci_menu, field_aktual, field_status in _NUTRISI_HARIAN:
+        if not ada_data[k] and not ada_hilang[k]:
+            hasil[field_aktual] = None
+            hasil[field_status] = 'tidak_tersedia'
+        elif ada_hilang[k]:
+            # Schema saat ini tidak mengizinkan nilai parsial; NULL lebih jujur.
+            hasil[field_aktual] = None
+            hasil[field_status] = 'sebagian' if ada_data[k] else 'tidak_tersedia'
+        else:
+            hasil[field_aktual] = round(total[k] * faktor, 2)
+            hasil[field_status] = 'lengkap'
+
+    target_e = float(target_energi) if target_energi and target_energi > 0 else None
+    target_p = float(target_protein) if target_protein and target_protein > 0 else None
+    hasil['target_energi_harian_kcal'] = target_e
+    hasil['target_protein_harian_g'] = target_p
+
+    energi = hasil['aktual_energi_kcal']
+    protein = hasil['aktual_protein_g']
+    hasil['persen_energi'] = (
+        round(energi / target_e * 100, 2)
+        if hasil['status_energi'] == 'lengkap'
+        and energi is not None and target_e is not None else None
+    )
+    hasil['persen_protein'] = (
+        round(protein / target_p * 100, 2)
+        if hasil['status_protein'] == 'lengkap'
+        and protein is not None and target_p is not None else None
+    )
+    # Kualitas per nutrien harian: konservatif dari metadata komponen menu.
+    kualitas = {}
+    for k, kunci_menu, field_aktual, _field_status in _NUTRISI_HARIAN:
+        metas, komponen = [], []
+        for sesi in waktu_makan or []:
+            paket = sesi.get('paket') or []
+            if not paket:
+                metas.append({'status': 'unknown'})
+                komponen.append({'recipe_id': None, 'status': 'unknown',
+                                 'catatan': 'sesi tanpa paket'})
+                continue
+            for item in paket:
+                menu = menu_sumber.get(str(item.get('recipe_id')))
+                gm = None
+                if menu is not None:
+                    gm = (menu.get('gizi_meta') or {}).get(kunci_menu)
+                if not gm and item.get('gizi_meta'):
+                    gm = item['gizi_meta'].get(kunci_menu)
+                if not gm:
+                    gm = _meta_dari_sumber(menu or {}, kunci_menu,
+                                           (menu or {}).get(kunci_menu))
+                metas.append(gm)
+                komponen.append({
+                    'recipe_id': item.get('recipe_id'),
+                    'nama_menu': (menu or {}).get('nama_menu') or item.get('nama_menu'),
+                    'status': gm.get('status'),
+                    'source': gm.get('source'),
+                    'source_ref': gm.get('source_ref'),
+                    'source_url': gm.get('source_url'),
+                    'estimation_method': gm.get('estimation_method'),
+                })
+        kualitas[field_aktual] = dq.agregasi_nutrien(
+            metas, nilai=hasil.get(field_aktual), komponen=komponen)
+    hasil['kualitas_gizi'] = kualitas
+    return hasil
+
+
+def _status_kandidat_gagal(catatan):
+    if (catatan.get('minimum_dibutuhkan') is not None
+            or catatan.get('tidak_terjangkau')):
+        return 'tidak_ada_kandidat_terjangkau'
+    return 'tidak_ada_kandidat'
+
+
 def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hidangan') -> dict:
     """Rencana makan keluarga: paket per waktu makan + peringatan gizinya."""
     snapshot = engine_data.bangun_snapshot(db, profil.region)
     alergi = core.normal_alergen(profil.alergi)
     info = core.target_keluarga(snapshot, profil)
+    faktor = core.validasi_faktor(info['faktor'])
     slots = _slot_wajib(alergi, profil.include_susu)
     anggaran = info['anggaran_per_porsi']
 
@@ -162,6 +445,7 @@ def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hid
                    'andil_waktu_makan': list(info['andil']),
                    'anggota': [_gabung_antropometri(snapshot, r, a)
                                for r, a in zip(info['anggota'], profil.members)]},
+        'patuh_anggaran': False, 'total_biaya_harian': 0, 'variasi': 1.0,
     }
     if snapshot['jumlah_menu'] == 0:
         keluaran |= {'status': 'infeasible',
@@ -169,73 +453,152 @@ def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hid
                      'saran': 'jalankan scripts/import_nutrivillage_dataset.py'}
         return keluaran
 
-    layak = core.saring(list(snapshot['menu'].values()), alergi,
+    layak = core.saring(_kandidat_ranking(snapshot), alergi,
                        profil.avoided_ingredients)
+    # Katalog komponen (mis. 120 hidangan Dataset V2) tidak punya menu bertipe
+    # 'hidangan'. Mode hidangan otomatis turun ke komponen supaya katalog tetap
+    # terpakai, bukan menghasilkan paket kosong.
+    if mode == 'hidangan' and not any(m['tipe'] == 'hidangan' for m in layak):
+        mode = 'komponen'
+        keluaran['penyesuaian'].append(
+            'Katalog tidak memuat menu bertipe hidangan; mode diturunkan ke komponen.')
     goal = getattr(profil, 'goal', 'seimbang')
     if goal == 'rendah-lemak':
         layak = [m for m in layak
                  if m['lemak'] * 9 <= BATAS_LEMAK_PCT * max(m['kalori'], 1)]
     bobot = BOBOT_GOAL.get(goal) or snapshot['bobot']
     dipakai, ditinggalkan = set(), set()
-    # FR-05 revisi: slot dipilih pengguna (atau bawaan sesuai frekuensi), dan
-    # anggaran/target dibagi memakai andil pola makan MEAL_SHARES.
-    slot_dipakai = tuple(profil.meal_slots) or core.default_meal_slots(info['n_utama'])
-    andil = core.meal_shares(len(slot_dipakai))
-    for i, _slot in enumerate(slot_dipakai):
-        anggaran_waktu = profil.daily_budget * andil[i] / max(info['faktor'], 1e-6)
-        tk, tp, mikro = _target_waktu(info, andil[i])
-        if _slot in core.SELINGAN_SLOTS:
+    menu_asal = {m['menu_id']: m for m in layak}
+    sesi = core.hitung_sesi(
+        tuple(profil.meal_slots) or core.default_meal_slots(profil.meals_per_day))
+    slot_dipakai = sesi['slots']
+    share_energi = core.alokasi_sesi(slot_dipakai, core.BOBOT_ENERGI_SESI)
+    share_anggaran = core.alokasi_sesi(slot_dipakai, core.BOBOT_ANGGARAN_SESI)
+    budget_target = core.alokasi_anggaran_rupiah(
+        profil.daily_budget, share_anggaran)
+    gagal_utama = None
+    total_biaya = 0
+    for slot in slot_dipakai:
+        share_e = share_energi[slot]
+        share_a = share_anggaran[slot]
+        budget_target_slot = budget_target[slot]
+        cap_per_eq = budget_target_slot / faktor
+        target_energi_kcal = info['energi'] * share_e
+        tk, tp, mikro = _target_waktu(info, share_e)
+        jenis_sesi = 'selingan' if slot in core.SELINGAN_SLOTS else 'utama'
+
+        if jenis_sesi == 'selingan':
             paket, catatan = _rakit_selingan(
-                layak, anggaran_waktu, tk, tp, mikro, bobot,
+                layak, cap_per_eq, tk, tp, mikro, bobot,
                 profil.preferences, dipakai)
-            if catatan.get('lewati'):
-                keluaran['penyesuaian'].append(
-                    f"{WAKTU_MAKAN_LABEL_MAP[_slot]} dilewati: {catatan['alasan']}.")
-                continue
+            buang = ()
         else:
             paket, catatan, buang = _paket_dengan_cadangan(
-                layak, slots, anggaran_waktu, tk, tp, mikro, bobot, mode,
+                layak, slots, cap_per_eq, tk, tp, mikro, bobot, mode,
                 profil.preferences, dipakai)
+
+        if paket:
             if buang:
                 keluaran['penyesuaian'].append(
-                    f"{WAKTU_MAKAN_LABEL_MAP[_slot]}: slot "
+                    f"{WAKTU_MAKAN_LABEL_MAP[slot]}: slot "
                     f"{', '.join(buang)} dilewati karena anggaran waktu makan "
                     f"tidak mencukupi paket lengkap.")
-        if not paket:
+            ditinggalkan |= set((catatan or {}).get('slot_ditinggalkan') or [])
+            dipakai |= {p['menu_id'] for p in paket}
+            hilang = _gizi_hilang(paket, menu_asal)
+            ringkas = _ringkas_sesi(paket, cap_per_eq, tk, tp, hilang,
+                                    snapshot.get('menu'))
+            actual_cost_slot = int(round(ringkas['total_biaya'] * faktor))
+            remaining_budget_slot = budget_target_slot - actual_cost_slot
+            status_anggaran = ('dalam_anggaran'
+                               if actual_cost_slot <= budget_target_slot
+                               else 'melebihi_anggaran')
+            status_energi, aktual_energi, shortfall = _evaluasi_energi(
+                ringkas, target_energi_kcal, faktor, 'kalori' not in hilang)
+            total_biaya += actual_cost_slot
+            entri = {
+                'waktu': WAKTU_MAKAN_LABEL_MAP[slot],
+                'slot': slot,
+                'jenis_sesi': jenis_sesi,
+                'andil': round(share_e, 3),
+                'anggaran_per_porsi': cap_per_eq,
+                'target_kcal': round(tk, 1), 'target_protein': round(tp, 2),
+                'paket': [_item(p) for p in paket],
+                'ringkas': ringkas,
+                'share_energi': share_e,
+                'share_anggaran': share_a,
+                'target_energi_kcal': target_energi_kcal,
+                'aktual_energi_kcal': aktual_energi,
+                'shortfall_energi_kcal': shortfall,
+                'budget_target_slot': budget_target_slot,
+                'actual_cost_slot': actual_cost_slot,
+                'remaining_budget_slot': remaining_budget_slot,
+                'status_kandidat_slot': 'terpilih',
+                'status_anggaran_slot': status_anggaran,
+                'status_energi_slot': status_energi,
+            }
+        else:
             catatan = catatan or {}
-            keluaran |= {'status': 'infeasible',
-                         'alasan': catatan.get('alasan', 'tidak ada menu yang muat'),
-                         'saran': catatan.get('saran'),
-                         'waktu_makan': keluaran['waktu_makan'],
-                         'minimum_dibutuhkan': catatan.get('minimum_dibutuhkan'),
-                         'slot_ditinggalkan': catatan.get('slot_ditinggalkan') or [],
-                         'peringatan': (keluaran.get('peringatan') or []) + [
-                             f"{WAKTU_MAKAN_LABEL_MAP[_slot]}: "
-                             f"{catatan.get('alasan', 'anggaran tidak cukup')}"]}
-            return _peringatan_harga(keluaran, snapshot)
-        ditinggalkan |= set(catatan.get('slot_ditinggalkan') or [])
-        dipakai |= {p['menu_id'] for p in paket}
-        keluaran['waktu_makan'].append({
-            'waktu': WAKTU_MAKAN_LABEL_MAP[_slot],
-            'slot': _slot,
-            'andil': round(andil[i], 3),
-            'anggaran_per_porsi': round(anggaran_waktu),
-            'target_kcal': round(tk, 1), 'target_protein': round(tp, 2),
-            'paket': [_item(p) for p in paket],
-            'ringkas': core.ringkas_paket(paket, anggaran_waktu, tk, tp),
-        })
+            status_kandidat = _status_kandidat_gagal(catatan)
+            if jenis_sesi == 'selingan':
+                keluaran['penyesuaian'].append(
+                    f"{WAKTU_MAKAN_LABEL_MAP[slot]} dilewati: "
+                    f"{catatan.get('alasan', 'tidak ada menu yang muat')}.")
+            elif gagal_utama is None:
+                gagal_utama = (slot, catatan)
+            entri = {
+                'waktu': WAKTU_MAKAN_LABEL_MAP[slot],
+                'slot': slot,
+                'jenis_sesi': jenis_sesi,
+                'andil': round(share_e, 3),
+                'anggaran_per_porsi': cap_per_eq,
+                'target_kcal': round(tk, 1), 'target_protein': round(tp, 2),
+                'paket': [],
+                'ringkas': None,
+                'share_energi': share_e,
+                'share_anggaran': share_a,
+                'target_energi_kcal': target_energi_kcal,
+                'aktual_energi_kcal': None,
+                'shortfall_energi_kcal': None,
+                'budget_target_slot': budget_target_slot,
+                'actual_cost_slot': None,
+                'remaining_budget_slot': None,
+                'status_kandidat_slot': status_kandidat,
+                'status_anggaran_slot': 'tidak_dievaluasi',
+                'status_energi_slot': 'tidak_dievaluasi',
+            }
+        keluaran['waktu_makan'].append(entri)
 
     if ditinggalkan:
         nama = ', '.join(sorted(ditinggalkan))
         keluaran['penyesuaian'].append(
             f'Slot {nama} tidak memiliki kandidat yang lolos alergi/pantangan; '
             f'porsinya dibagi ulang ke slot lain.')
-    keluaran['total_biaya_harian'] = round(
-        sum(w['ringkas']['total_biaya'] for w in keluaran['waktu_makan']) * info['faktor'])
-    keluaran['patuh_anggaran'] = keluaran['total_biaya_harian'] <= profil.daily_budget + 1
+    if gagal_utama is not None:
+        slot_gagal, catatan_gagal = gagal_utama
+        keluaran.update({
+            'status': 'infeasible',
+            'alasan': catatan_gagal.get('alasan', 'tidak ada menu yang muat'),
+            'saran': catatan_gagal.get('saran'),
+            'minimum_dibutuhkan': catatan_gagal.get('minimum_dibutuhkan'),
+            'slot_ditinggalkan': catatan_gagal.get('slot_ditinggalkan') or [],
+            'peringatan': (keluaran.get('peringatan') or []) + [
+                f"{WAKTU_MAKAN_LABEL_MAP[slot_gagal]}: "
+                f"{catatan_gagal.get('alasan', 'anggaran tidak cukup')}"],
+        })
+    keluaran['total_biaya_harian'] = total_biaya
+    # Kepatuhan biaya hanya dari biaya aktual sesi terpilih; kelayakan
+    # rencana ditentukan status di atas (gagal sesi utama = infeasible).
+    keluaran['patuh_anggaran'] = bool(
+        gagal_utama is None and total_biaya <= profil.daily_budget + 1)
     semua = [p['recipe_id'] for w in keluaran['waktu_makan'] for p in w['paket']]
     keluaran['variasi'] = round(len(set(semua)) / len(semua), 3) if semua else 1.0
-    keluaran['peringatan'] = _peringatan(keluaran, info, alergi)
+    if gagal_utama is None:
+        keluaran['ringkasan_nutrisi_harian'] = _agregasi_nutrisi_harian(
+            keluaran['waktu_makan'], snapshot, faktor,
+            info['energi'], info['protein'])
+    if gagal_utama is None:
+        keluaran['peringatan'] = _peringatan(keluaran, info, alergi)
     return _peringatan_harga(keluaran, snapshot)
 
 
@@ -254,25 +617,34 @@ def _gabung_antropometri(snapshot, baris, anggota):
 def _peringatan(keluaran, info, alergi):
     """Umpan balik mutu paket — kekurangan gizi harus terlihat, tidak tersembunyi."""
     pesan = []
-    ringkas = [w['ringkas'] for w in keluaran['waktu_makan']]
+    ringkas = [w['ringkas'] for w in keluaran['waktu_makan']
+               if w.get('ringkas') is not None]
     if not ringkas:
         return pesan
-    energi = sum(r['pct_kcal'] for r in ringkas) / len(ringkas)
-    protein = sum(r['pct_protein'] for r in ringkas) / len(ringkas)
-    if energi < 80:
-        pesan.append(
-            f'Target energi hanya tercapai {energi:.0f}% per waktu makan. Anggaran '
-            f'{keluarga_rp(keluaran["anggaran_per_porsi"])}/porsi terlalu ketat untuk '
-            f'{len(info["anggota"])} anggota.')
-    if protein < 80:
-        pesan.append(f'Target protein hanya tercapai {protein:.0f}%.')
-    elif protein > 160:
-        pesan.append(
-            f'Protein {protein:.0f}% dari target (kelebihan). Tidak berbahaya, tetapi '
-            f'porsi lauk bisa diturunkan untuk menghemat anggaran.')
-    gula = sum(r['gula_pct_energi'] for r in ringkas) / len(ringkas)
-    if gula > 10:
-        pesan.append(f'Gula {gula:.1f}% dari energi, melewati batas 10% (pedoman GGL).')
+    pct_k = [r['pct_kcal'] for r in ringkas if r.get('pct_kcal') is not None]
+    if pct_k:
+        energi = sum(pct_k) / len(pct_k)
+        if energi < 80:
+            pesan.append(
+                f'Target energi hanya tercapai {energi:.0f}% per waktu makan. Anggaran '
+                f'{keluarga_rp(keluaran["anggaran_per_porsi"])}/porsi terlalu ketat untuk '
+                f'{len(info["anggota"])} anggota.')
+    pct_p = [r['pct_protein'] for r in ringkas
+             if r.get('pct_protein') is not None]
+    if pct_p:
+        protein = sum(pct_p) / len(pct_p)
+        if protein < 80:
+            pesan.append(f'Target protein hanya tercapai {protein:.0f}%.')
+        elif protein > 160:
+            pesan.append(
+                f'Protein {protein:.0f}% dari target (kelebihan). Tidak berbahaya, tetapi '
+                f'porsi lauk bisa diturunkan untuk menghemat anggaran.')
+    gula_pct = [r['gula_pct_energi'] for r in ringkas
+                if r.get('gula_pct_energi') is not None]
+    if gula_pct:
+        gula = sum(gula_pct) / len(gula_pct)
+        if gula > 10:
+            pesan.append(f'Gula {gula:.1f}% dari energi, melewati batas 10% (pedoman GGL).')
     if keluaran['variasi'] < 0.7:
         pesan.append(
             f"Variasi menu rendah: {len({p['recipe_id'] for w in keluaran['waktu_makan'] for p in w['paket']})} "
@@ -300,7 +672,14 @@ def _peringatan_harga(keluaran, snapshot):
         keluaran['peringatan'] = (keluaran.get('peringatan') or []) + [
             f'{len(satuan)} satuan bahan tidak dikenali mesin ('
             + ', '.join(satuan[:5]) + (', ...' if len(satuan) > 5 else '')
-            + f') dan dihitung sebagai 100 g per bagian — periksa di admin Bahan.']
+            + f') — menu terkait DITOLAK, bukan ditebak beratnya. '
+              f'Perbaiki satuan di admin Bahan.']
+    rusak = snapshot.get('menu_tidak_valid') or []
+    if rusak:
+        keluaran['peringatan'] = (keluaran.get('peringatan') or []) + [
+            f'{len(rusak)} menu dilewati karena satuannya tidak dikenal ('
+            + ', '.join(f"{m['nama']} [{m['satuan']}]" for m in rusak[:3])
+            + (', ...' if len(rusak) > 3 else '') + ').']
     return keluaran
 
 
@@ -316,7 +695,7 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
                            'alasan': 'belum ada data menu/bahan di basis data',
                            'saran': 'jalankan scripts/import_nutrivillage_dataset.py'}
 
-    layak = core.saring(list(snapshot['menu'].values()), alergi)
+    layak = core.saring(_kandidat_ranking(snapshot), alergi)
     for g in sekolah.groups:
         acuan = SPPG_LEVEL[g.level]
         ak = core.baris_akg(snapshot, _contoh_umur(acuan['age_group']), 'laki-laki')
@@ -347,7 +726,9 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
                       'status': status}
             keluaran['kelompok'].append(baris)
             continue
-        ringkas = core.ringkas_paket(paket, anggaran, tk, tp)
+        ringkas = _lengkapi_meta_ringkas(
+            core.ringkas_paket(paket, anggaran, tk, tp), paket,
+            snapshot.get('menu'))
         baris |= {'paket': [_item(p) for p in paket], 'ringkas': ringkas,
                   'biaya_batch': round(ringkas['total_biaya'] * g.student_count),
                   'anggaran_batch': round(anggaran * g.student_count), 'status': 'ok'}
@@ -375,14 +756,17 @@ def _contoh_umur(kelompok):
 
 def belanja_keluarga(db: Session, profil: ProfilKeluargaIn,
                      rencana: dict | None = None) -> DaftarBelanja:
-    """Kebutuhan bahan mentah, diskalakan faktor porsi (bukan jumlah kepala).
+    """Kebutuhan bahan mentah, diskalakan faktor ekuivalen keluarga.
 
+    Gram bahan tiap sesi adalah porsi per ekuivalen; seluruh sesi dijumlahkan
+    lalu dikalikan faktor keluarga sekali. ``faktor_porsi`` pada respons adalah
+    faktor ekuivalen keluarga tersebut (bukan faktor dikali jumlah makan utama).
     Gram bahan dibagi BDD karena harga pasar berlaku untuk berat kotor.
     """
     snapshot = engine_data.bangun_snapshot(db, profil.region)
     rencana = rencana or rekomendasi_keluarga(db, profil)
     info = core.target_keluarga(snapshot, profil)
-    faktor = info['faktor'] * max(info['n_utama'], 1)
+    faktor = core.validasi_faktor(info['faktor'])
     total = defaultdict(lambda: [0.0, 0.0])
     peringatan = []
     untuk = [p for w in rencana.get('waktu_makan', []) for p in w['paket']]
@@ -402,9 +786,13 @@ def belanja_keluarga(db: Session, profil: ProfilKeluargaIn,
             total[kunci][1] += (gram_kotor / 1000.0 * float(hp)) if hp else 0.0
             if not hp:
                 peringatan.append(bagian['nama_bahan'])
+    kategori_bahan = {
+        i.id: i.category for i in db.scalars(select(Ingredient)).all()
+    }
     baris = [DaftarBelanjaBaris(
-        ingredient_id=k[0], nama_bahan=k[1], gram=round(v[0], 1),
-        kg=round(v[0] / 1000.0, 3), biaya=round(v[1]))
+        ingredient_id=k[0], nama_bahan=k[1],
+        kategori=kategori_bahan.get(k[0]) if k[0] is not None else None,
+        gram=round(v[0], 1), kg=round(v[0] / 1000.0, 3), biaya=round(v[1]))
         for k, v in sorted(total.items(), key=lambda x: -x[1][1])]
     return DaftarBelanja(
         label='Satu hari (seluruh waktu makan)', faktor_porsi=round(faktor, 2), baris=baris,

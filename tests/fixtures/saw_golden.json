@@ -1,0 +1,419 @@
+{
+ "generated_at": "2026-12-13T19:32:52.265122+00:00",
+ "catatan": "Fixtures sintetis. Jangan diperbarui agar test lulus.",
+ "input": {
+  "tk": 300.0,
+  "tp": 12.0,
+  "plafon": 12000.0,
+  "mikro": {
+   "kalsium_mg": 300.0,
+   "besi_mg": 4.0,
+   "vitamin_a_mcg": 400.0,
+   "vitamin_c_mg": 30.0
+  }
+ },
+ "kandidat": [
+  {
+   "menu_id": "G1",
+   "nama_menu": "Kandidat 1",
+   "kalori": 300,
+   "protein": 12,
+   "biaya": 8000,
+   "skor_musim": 0.8,
+   "skor_lokal": 0.9,
+   "kalsium_mg": 120,
+   "besi_mg": 2.0,
+   "vitamin_a_mcg": 300,
+   "vitamin_c_mg": 15,
+   "gula_g": 2,
+   "natrium_mg": 200
+  },
+  {
+   "menu_id": "G2",
+   "nama_menu": "Kandidat 2",
+   "kalori": 260,
+   "protein": 18,
+   "biaya": 9500,
+   "skor_musim": 0.6,
+   "skor_lokal": 0.5,
+   "kalsium_mg": 200,
+   "besi_mg": 3.0,
+   "vitamin_a_mcg": 150,
+   "vitamin_c_mg": 25,
+   "gula_g": 1,
+   "natrium_mg": 150
+  },
+  {
+   "menu_id": "G3",
+   "nama_menu": "Kandidat 3",
+   "kalori": 340,
+   "protein": 9,
+   "biaya": 6000,
+   "skor_musim": 0.4,
+   "skor_lokal": 0.7,
+   "kalsium_mg": 80,
+   "besi_mg": 1.2,
+   "vitamin_a_mcg": 90,
+   "vitamin_c_mg": 8,
+   "gula_g": 6,
+   "natrium_mg": 500
+  },
+  {
+   "menu_id": "G4",
+   "nama_menu": "Kandidat 4",
+   "kalori": 210,
+   "protein": 22,
+   "biaya": 11000,
+   "skor_musim": 0.95,
+   "skor_lokal": 0.3,
+   "kalsium_mg": 250,
+   "besi_mg": 4.0,
+   "vitamin_a_mcg": 400,
+   "vitamin_c_mg": 30,
+   "gula_g": 0,
+   "natrium_mg": 120
+  },
+  {
+   "menu_id": "G5",
+   "nama_menu": "Kandidat 5",
+   "kalori": 300,
+   "protein": 12,
+   "biaya": 8000,
+   "skor_musim": 0.8,
+   "skor_lokal": 0.9,
+   "kalsium_mg": 120,
+   "besi_mg": 2.0,
+   "vitamin_a_mcg": 300,
+   "vitamin_c_mg": 15,
+   "gula_g": 2,
+   "natrium_mg": 200
+  }
+ ],
+ "profil": {
+  "seimbang": {
+   "bobot": {
+    "N": 0.4,
+    "A": 0.3,
+    "M": 0.15,
+    "L": 0.15
+   },
+   "ranking": [
+    {
+     "menu_id": "G1",
+     "nama": "Kandidat 1",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.6995,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G5",
+     "nama": "Kandidat 5",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.6995,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G3",
+     "nama": "Kandidat 3",
+     "N": 0.701597222222,
+     "A": 0.5,
+     "M": 0.4,
+     "L": 0.7,
+     "SAW": 0.595638888889,
+     "rasio_kcal": 1.133333333333,
+     "rasio_prot": 0.75
+    },
+    {
+     "menu_id": "G2",
+     "nama": "Kandidat 2",
+     "N": 0.741319444444,
+     "A": 0.208333333333,
+     "M": 0.6,
+     "L": 0.5,
+     "SAW": 0.524027777778,
+     "rasio_kcal": 0.866666666667,
+     "rasio_prot": 1.5
+    },
+    {
+     "menu_id": "G4",
+     "nama": "Kandidat 4",
+     "N": 0.520833333333,
+     "A": 0.083333333333,
+     "M": 0.95,
+     "L": 0.3,
+     "SAW": 0.420833333333,
+     "rasio_kcal": 0.7,
+     "rasio_prot": 1.833333333333
+    }
+   ]
+  },
+  "hemat": {
+   "bobot": {
+    "N": 0.3,
+    "A": 0.4,
+    "M": 0.15,
+    "L": 0.15
+   },
+   "ranking": [
+    {
+     "menu_id": "G1",
+     "nama": "Kandidat 1",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.646708333333,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G5",
+     "nama": "Kandidat 5",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.646708333333,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G3",
+     "nama": "Kandidat 3",
+     "N": 0.701597222222,
+     "A": 0.5,
+     "M": 0.4,
+     "L": 0.7,
+     "SAW": 0.575479166667,
+     "rasio_kcal": 1.133333333333,
+     "rasio_prot": 0.75
+    },
+    {
+     "menu_id": "G2",
+     "nama": "Kandidat 2",
+     "N": 0.741319444444,
+     "A": 0.208333333333,
+     "M": 0.6,
+     "L": 0.5,
+     "SAW": 0.470729166667,
+     "rasio_kcal": 0.866666666667,
+     "rasio_prot": 1.5
+    },
+    {
+     "menu_id": "G4",
+     "nama": "Kandidat 4",
+     "N": 0.520833333333,
+     "A": 0.083333333333,
+     "M": 0.95,
+     "L": 0.3,
+     "SAW": 0.377083333333,
+     "rasio_kcal": 0.7,
+     "rasio_prot": 1.833333333333
+    }
+   ]
+  },
+  "tinggi-protein": {
+   "bobot": {
+    "N": 0.5,
+    "A": 0.2,
+    "M": 0.15,
+    "L": 0.15
+   },
+   "ranking": [
+    {
+     "menu_id": "G1",
+     "nama": "Kandidat 1",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.752291666667,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G5",
+     "nama": "Kandidat 5",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.752291666667,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G3",
+     "nama": "Kandidat 3",
+     "N": 0.701597222222,
+     "A": 0.5,
+     "M": 0.4,
+     "L": 0.7,
+     "SAW": 0.615798611111,
+     "rasio_kcal": 1.133333333333,
+     "rasio_prot": 0.75
+    },
+    {
+     "menu_id": "G2",
+     "nama": "Kandidat 2",
+     "N": 0.741319444444,
+     "A": 0.208333333333,
+     "M": 0.6,
+     "L": 0.5,
+     "SAW": 0.577326388889,
+     "rasio_kcal": 0.866666666667,
+     "rasio_prot": 1.5
+    },
+    {
+     "menu_id": "G4",
+     "nama": "Kandidat 4",
+     "N": 0.520833333333,
+     "A": 0.083333333333,
+     "M": 0.95,
+     "L": 0.3,
+     "SAW": 0.464583333333,
+     "rasio_kcal": 0.7,
+     "rasio_prot": 1.833333333333
+    }
+   ]
+  },
+  "rendah-lemak": {
+   "bobot": {
+    "N": 0.45,
+    "A": 0.25,
+    "M": 0.15,
+    "L": 0.15
+   },
+   "ranking": [
+    {
+     "menu_id": "G1",
+     "nama": "Kandidat 1",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.725895833333,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G5",
+     "nama": "Kandidat 5",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.725895833333,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G3",
+     "nama": "Kandidat 3",
+     "N": 0.701597222222,
+     "A": 0.5,
+     "M": 0.4,
+     "L": 0.7,
+     "SAW": 0.60571875,
+     "rasio_kcal": 1.133333333333,
+     "rasio_prot": 0.75
+    },
+    {
+     "menu_id": "G2",
+     "nama": "Kandidat 2",
+     "N": 0.741319444444,
+     "A": 0.208333333333,
+     "M": 0.6,
+     "L": 0.5,
+     "SAW": 0.550677083333,
+     "rasio_kcal": 0.866666666667,
+     "rasio_prot": 1.5
+    },
+    {
+     "menu_id": "G4",
+     "nama": "Kandidat 4",
+     "N": 0.520833333333,
+     "A": 0.083333333333,
+     "M": 0.95,
+     "L": 0.3,
+     "SAW": 0.442708333333,
+     "rasio_kcal": 0.7,
+     "rasio_prot": 1.833333333333
+    }
+   ]
+  },
+  "pangan-lokal": {
+   "bobot": {
+    "N": 0.3,
+    "A": 0.2,
+    "M": 0.15,
+    "L": 0.35
+   },
+   "ranking": [
+    {
+     "menu_id": "G1",
+     "nama": "Kandidat 1",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.760041666667,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G5",
+     "nama": "Kandidat 5",
+     "N": 0.86125,
+     "A": 0.333333333333,
+     "M": 0.8,
+     "L": 0.9,
+     "SAW": 0.760041666667,
+     "rasio_kcal": 1.0,
+     "rasio_prot": 1.0
+    },
+    {
+     "menu_id": "G3",
+     "nama": "Kandidat 3",
+     "N": 0.701597222222,
+     "A": 0.5,
+     "M": 0.4,
+     "L": 0.7,
+     "SAW": 0.615479166667,
+     "rasio_kcal": 1.133333333333,
+     "rasio_prot": 0.75
+    },
+    {
+     "menu_id": "G2",
+     "nama": "Kandidat 2",
+     "N": 0.741319444444,
+     "A": 0.208333333333,
+     "M": 0.6,
+     "L": 0.5,
+     "SAW": 0.5290625,
+     "rasio_kcal": 0.866666666667,
+     "rasio_prot": 1.5
+    },
+    {
+     "menu_id": "G4",
+     "nama": "Kandidat 4",
+     "N": 0.520833333333,
+     "A": 0.083333333333,
+     "M": 0.95,
+     "L": 0.3,
+     "SAW": 0.420416666667,
+     "rasio_kcal": 0.7,
+     "rasio_prot": 1.833333333333
+    }
+   ]
+  }
+ }
+}

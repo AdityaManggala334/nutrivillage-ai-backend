@@ -23,10 +23,11 @@ os.environ.setdefault("SEED_DEMO_ACCOUNTS", "0")
 
 from app.db.session import Base  # noqa: E402
 from app.models.catalog import (  # noqa: E402
-    Ingredient, LocalAvailability, NutritionFact, Region, SeasonalAvailability,
+    Ingredient, IngredientAllergen, LocalAvailability, NutritionFact, Region,
+    SeasonalAvailability,
 )
 from app.models.content import FoodSafetyInfo  # noqa: E402
-from app.models.enums import DayOfWeek, MealType  # noqa: E402
+from app.models.enums import DayOfWeek, MealType, PriceStatus  # noqa: E402
 from app.models.planning import (  # noqa: E402
     MealPlan, ShoppingList, ShoppingListItem, SystemConfig,
 )
@@ -43,7 +44,7 @@ from app.schemas.planning import MealPlanCopyIn  # noqa: E402
 from app.services.dataset_import import impor_teks  # noqa: E402
 from scripts.import_nutrivillage_dataset import BAWAAN, muat  # noqa: E402
 
-TABEL = [Region, Ingredient, NutritionFact, Price, PriceHistory,
+TABEL = [Region, Ingredient, IngredientAllergen, NutritionFact, Price, PriceHistory,
          Recipe, RecipeIngredient,
          RecipeNutrition, SeasonalAvailability, LocalAvailability,
          NutritionStandard, AnthropometryStandard, SystemConfig,
@@ -76,18 +77,26 @@ def user(db):
 
 
 def test_harga_bahan_kosong_diisi_dari_pasar(db):
-    resep = (
-        db.query(Recipe)
-        .filter(Recipe.id.in_(
-            db.query(RecipeIngredient.recipe_id)
-            .filter(RecipeIngredient.estimated_price == 0)
-        ))
+    ri = (
+        db.query(RecipeIngredient)
+        .join(Price, Price.ingredient_id == RecipeIngredient.ingredient_id)
+        .filter(
+            RecipeIngredient.unit == "g",
+            RecipeIngredient.ingredient_id.isnot(None),
+            Price.status == PriceStatus.APPROVED,
+            Price.unit.in_(("kg", "liter", "l")),
+        )
         .first()
     )
-    assert resep is not None, "dataset uji tidak punya baris resep berharga 0"
-    baris = _aggregate(db, [resep])
-    assert baris, "agregasi kosong"
-    assert sum(price for _, _, _, price in baris) > 0
+    assert ri is not None, "dataset uji tidak punya baris gram berharga"
+    ri.estimated_price = 0
+    db.flush()
+    try:
+        baris = _aggregate(db, [ri.recipe])
+        assert baris, "agregasi kosong"
+        assert sum(price for _, _, _, price in baris) > 0
+    finally:
+        db.rollback()
 
 
 def _entry(user, day, slot, recipe, week="pekan-uji"):

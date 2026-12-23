@@ -4,8 +4,12 @@ from app.models.beneficiary_group import BeneficiaryGroup, BeneficiaryLevel
 from app.models.budget_policy import BudgetPolicy
 from app.models.catalog import (
     Ingredient,
+    IngredientAllergen,
     LocalAvailability,
+    LocalProductionHistory,
+    LocalProductionRecord,
     NutritionFact,
+    NutritionVariant,
     Region,
     SeasonalAvailability,
 )
@@ -22,10 +26,17 @@ from app.models.planning import (
     ShoppingListItem,
     SystemConfig,
 )
+from app.models.market import (
+    MarketMenu,
+    MarketPriceObservation,
+    MarketPriceStatusHistory,
+    MarketVendor,
+)
 from app.models.price import (
     Price,
     PriceHistory,
     PriceVerification,
+    ScrapedPrice,
     ScraperRun,
 )
 from app.models.recipe import Recipe, RecipeIngredient, RecipeNutrition
@@ -48,14 +59,24 @@ __all__ = [
     # Wilayah & bahan
     "Region",
     "Ingredient",
+    "IngredientAllergen",
     "NutritionFact",
+    "NutritionVariant",
     "SeasonalAvailability",
     "LocalAvailability",
+    "LocalProductionRecord",
+    "LocalProductionHistory",
     # Harga
     "Price",
     "PriceVerification",
     "PriceHistory",
+    "ScrapedPrice",
     "ScraperRun",
+    # Harga makanan siap santap (domain terpisah)
+    "MarketVendor",
+    "MarketMenu",
+    "MarketPriceObservation",
+    "MarketPriceStatusHistory",
     # Resep
     "Recipe",
     "RecipeNutrition",
@@ -82,3 +103,8 @@ __all__ = [
     "NutritionStandard",
     "AnthropometryStandard",
 ]
+
+from app.models.final_dataset import (  # noqa: E402,F401
+    AllergenFinalEvidence, DatasetImportBatch, FinalIngredientAttributes,
+    IngredientIdMap, NutritionAttributeStatus, RecipeIdMap, SeasonalEvidence,
+)

@@ -167,3 +167,66 @@ def test_kuota_rekomendasi_berlaku_walau_tanpa_next(client):
     kunci = "gen:generate:ip:10.0.0.99"
     hasil = [consume(kunci, limit=5, window_seconds=3600).allowed for _ in range(6)]
     assert hasil == [True] * 5 + [False]
+
+
+def test_validasi_tidak_menggemakan_password(client):
+    r = client.post(
+        "/api/v1/auth/login",
+        json={"email": "valid@example.com", "password": "pendek"},
+    )
+    assert r.status_code == 422
+    assert "pendek" not in r.text
+
+
+def test_foreign_key_sqlite_ditegakkan():
+    from app.db.session import engine
+
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+
+
+# ------------------------------------------------------------------ Stage 5B.3.20
+import secrets as _secrets
+
+from app.core.config import DEV_JWT_SECRET, Settings, jwt_secret_problem
+
+
+def _prod_settings(**overrides: object) -> Settings:
+    data: dict[str, object] = {
+        "environment": "production",
+        "database_url": "mysql+pymysql://app@db.example.com:4000/nutrivillage?charset=utf8mb4",
+        "database_ssl_ca": "dummy-ca",
+        "seed_demo_accounts": False,
+        "cors_origins": "https://app.example.com",
+        "jwt_secret": _secrets.token_urlsafe(48),
+    }
+    data.update(overrides)
+    return Settings(**data)
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["", DEV_JWT_SECRET, "placeholder-" + "x" * 40, "Ab1!short", "Aa1!" * 12, "a" * 64],
+)
+def test_production_menolak_jwt_secret_tidak_aman(secret: str) -> None:
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        _prod_settings(jwt_secret=secret).validate_production()
+
+
+def test_production_menerima_jwt_secret_kuat() -> None:
+    _prod_settings().validate_production()
+
+
+def test_development_tetap_berjalan_dengan_default() -> None:
+    Settings(
+        environment="development",
+        database_url="sqlite:////tmp/opencode/nv_dev_guard_check.db",
+        jwt_secret=DEV_JWT_SECRET,
+    ).validate_production()
+
+
+def test_pesan_masalah_tidak_mengandung_nilai_secret() -> None:
+    sentinel = "SentinelPlaceholderValue-1234567890"
+    problem = jwt_secret_problem(sentinel)
+    assert problem is not None
+    assert sentinel not in problem

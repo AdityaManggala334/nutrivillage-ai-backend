@@ -38,6 +38,9 @@ class AiExplainRequest(BaseModel):
     recipe_id: int | None = Field(default=None, gt=0)
     # Simpan hasil ke tabel `llm_explanations` (bisa dimatikan untuk uji cepat).
     save: bool = True
+    # Metadata kualitas/provenansi dari respons engine (opsional, additif).
+    gizi_meta: dict | None = None
+    sumber_meta: dict | None = None
 
     @field_validator("ingredients")
     @classmethod
@@ -82,3 +85,7 @@ class AiExplainPlanRequest(BaseModel):
     total_biaya: float | None = Field(default=None, ge=0)
     anggaran: float | None = Field(default=None, ge=0)
     daftar_menu: list[str] = Field(default_factory=list, max_length=8)
+    # Metadata kualitas/provenansi paket (opsional, additif).
+    kualitas_gizi: dict | None = None
+    gizi_meta: dict | None = None
+    sumber_meta: dict | None = None

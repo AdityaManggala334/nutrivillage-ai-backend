@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import ActivityLevel, AgeGroup, Gender
 
@@ -43,6 +44,26 @@ class FamilyProfileIn(BaseModel):
     include_susu: bool = True
     onboarded: bool = True
     members: list[FamilyMemberIn] = Field(min_length=1)
+
+    @field_validator('daily_budget', mode='before')
+    @classmethod
+    def _cek_daily_budget(cls, nilai) -> float:
+        if isinstance(nilai, bool):
+            raise ValueError('daily_budget harus bilangan rupiah bulat, bukan boolean.')
+        if nilai is None:
+            raise ValueError('daily_budget wajib diisi.')
+        try:
+            angka = float(nilai.strip() if isinstance(nilai, str) else nilai)
+        except (TypeError, ValueError):
+            raise ValueError('daily_budget harus berupa angka.')
+        if not math.isfinite(angka):
+            raise ValueError('daily_budget harus hingga (bukan NaN/infinity).')
+        if angka <= 0:
+            raise ValueError('daily_budget harus lebih besar dari 0.')
+        if angka != int(angka):
+            raise ValueError('daily_budget harus bilangan rupiah bulat; '
+                             'nilai pecahan tidak dibulatkan.')
+        return angka
 
 
 class FamilyProfileOut(BaseModel):

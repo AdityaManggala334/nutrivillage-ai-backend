@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.core.config import settings
+from app.services.data_quality import LABEL_STATUS
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +31,12 @@ Source = Literal["llm", "fallback"]
 SYSTEM_PROMPT = (
     "Anda ahli gizi untuk program makan bergizi di Kabupaten Madiun. "
     "Tulis SATU paragraf penjelasan (maksimal 70 kata) dalam Bahasa Indonesia "
-    "yang ramah dan informatif: jelaskan mengapa menu ini cocok, soroti protein "
-    "dan gizinya, biaya, serta bahan lokal. Jangan memakai markdown dan jangan "
-    "mengarang angka yang tidak diberikan."
+    "yang ramah dan informatif berdasarkan HANYA data yang diberikan. "
+    "Jangan memakai markdown. Jangan mengubah/mengarang angka, sumber, atau "
+    "status kualitas; estimasi, belum terverifikasi, belum diketahui, atau "
+    "tidak tersedia tidak boleh disebut sebagai hasil pengukuran/terverifikasi. "
+    "Jangan mengubah keputusan atau peringkat SAW. Jangan mengklaim bahan "
+    "bebas alergen atau mudah ditemukan bila bukti tidak diberikan."
 )
 
 
@@ -47,6 +51,9 @@ class MenuContext:
     estimated_cost: float | None = None
     budget: float | None = None
     audience: str | None = None
+    # Metadata kualitas/provenansi dari backend (opsional, tidak mengubah angka).
+    gizi_meta: dict | None = None
+    sumber_meta: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +107,49 @@ def _rupiah(value: float) -> str:
     return "Rp" + f"{value:,.0f}".replace(",", ".")
 
 
+def _label_status(status: str | None) -> str:
+    return LABEL_STATUS.get(str(status or '').strip().lower(), "Belum diketahui")
+
+
+def _baris_kualitas(meta: dict | None, *, judul: str = "Status kualitas gizi") -> list[str]:
+    """Ringkas metadata per nutrien menjadi baris prompt/fallback."""
+    if not isinstance(meta, dict) or not meta:
+        return []
+    status_per: list[str] = []
+    detail: list[str] = []
+    for nama, entri in meta.items():
+        if isinstance(entri, dict) and entri.get('status'):
+            status = str(entri['status'])
+            status_per.append(f"{nama}: {_label_status(status)}")
+            sumber = entri.get('source_ref') or entri.get('source_url')
+            if entri.get('source'):
+                sumber = f"{sumber} ({entri['source']})" if sumber else entri['source']
+            if sumber:
+                detail.append(f"{nama} sumber {sumber}")
+            if entri.get('estimation_method'):
+                detail.append(f"{nama} metode {entri['estimation_method']}")
+            if entri.get('konversi_volume_1_1'):
+                detail.append(f"{nama} dikonversi ml/gram 1:1 (tidak terverifikasi)")
+        elif isinstance(entri, str) and entri in LABEL_STATUS:
+            status_per.append(f"{nama}: {_label_status(entri)}")
+    lines = []
+    if status_per:
+        lines.append(f"{judul}: " + "; ".join(status_per[:11]))
+    if detail:
+        lines.append("Jejak sumber/metode (hanya yang tercatat): " + "; ".join(detail[:8]))
+    return lines
+
+
+def _batasan_kualitas() -> str:
+    return (
+        "Patuhi: jangan mengubah/mengarang angka, sumber, atau status kualitas; "
+        "jangan menyebut estimasi/belum terverifikasi/belum diketahui/tidak "
+        "tersedia sebagai hasil pengukuran atau terverifikasi; jangan mengubah "
+        "keputusan/peringkat SAW; jangan mengklaim bebas alergen atau ketersediaan "
+        "lokal tanpa bukti yang diberikan."
+    )
+
+
 def _prompt(context: MenuContext) -> str:
     lines = [f"Menu: {context.recipe_name}"]
     if context.ingredients:
@@ -114,26 +164,44 @@ def _prompt(context: MenuContext) -> str:
         lines.append(f"Anggaran per porsi: {_rupiah(context.budget)}")
     if context.audience:
         lines.append(f"Sasaran penerima: {context.audience}")
+    lines.extend(_baris_kualitas(context.gizi_meta))
+    if isinstance(context.sumber_meta, dict) and context.sumber_meta:
+        for kunci in ('data_status', 'source_recipe', 'cooking_method'):
+            if context.sumber_meta.get(kunci):
+                lines.append(f"{kunci}: {context.sumber_meta[kunci]}")
+    lines.append(_batasan_kualitas())
     lines.append("Tulis penjelasan singkat dalam satu paragraf.")
     return "\n".join(lines)
 
 
 def fallback_explanation(context: MenuContext) -> str:
-    """Teks pengganti bila LLM tidak tersedia (tetap informatif)."""
-    parts: list[str] = [f"{context.recipe_name} cocok dipilih"]
+    """Teks pengganti bila LLM tidak tersedia (tanpa klaim tanpa bukti)."""
+    parts: list[str] = [f"{context.recipe_name} dipilih oleh mesin rekomendasi"]
     if context.audience:
         parts.append(f"untuk {context.audience}")
-    parts.append("karena gizinya seimbang")
+    sentence = " ".join(parts) + "."
 
     nutrition: list[str] = []
     if context.calories is not None:
-        nutrition.append(f"sekitar {context.calories:.0f} kkal")
+        nutrition.append(f"{context.calories:.0f} kkal")
     if context.protein is not None:
         nutrition.append(f"{context.protein:.0f} g protein")
     if nutrition:
-        parts.append("dengan " + " dan ".join(nutrition) + " per porsi")
+        sentence += " Angka gizi per porsi dari data tersedia: " + " dan ".join(nutrition) + "."
 
-    sentence = " ".join(parts) + "."
+    baris_kualitas = _baris_kualitas(context.gizi_meta)
+    if baris_kualitas:
+        sentence += " " + baris_kualitas[0] + "."
+        if len(baris_kualitas) > 1:
+            sentence += " " + baris_kualitas[1] + "."
+        status_meta = [
+            str(v.get('status')) for v in (context.gizi_meta or {}).values()
+            if isinstance(v, dict)
+        ]
+        if any(s != 'verified' for s in status_meta):
+            sentence += " Status tersebut bukan klaim hasil pengukuran."
+    else:
+        sentence += " Status verifikasi gizi tidak disertakan; angka bukan klaim hasil pengukuran."
 
     if context.estimated_cost is not None:
         money = f"Estimasi biayanya {_rupiah(context.estimated_cost)} per porsi"
@@ -143,8 +211,8 @@ def fallback_explanation(context: MenuContext) -> str:
         sentence += " " + money + "."
 
     sentence += (
-        " Bahannya mudah ditemukan di sekitar Madiun sehingga mendukung pangan lokal"
-        " sekaligus menekan biaya."
+        " Nilai mengikuti data yang tersedia di basis data; status kualitas "
+        "perlu diperiksa sebelum dijadikan acuan."
     )
     return sentence
 
@@ -288,6 +356,9 @@ class PlanContext:
     jumlah_siswa: int | None = None
     target_kcal: float | None = None
     target_protein: float | None = None
+    # Metadata kualitas/provenansi paket (opsional, additif).
+    kualitas_gizi: dict | None = None
+    sumber_meta: dict | None = None
 
     @property
     def is_sppg(self) -> bool:
@@ -310,10 +381,11 @@ def _plan_prompt(context: PlanContext) -> str:
         lines.append(f"Total biaya: {_rupiah(context.total_biaya)}")
     if context.anggaran is not None:
         lines.append(f"Anggaran harian: {_rupiah(context.anggaran)}")
+    lines.extend(_baris_kualitas(context.kualitas_gizi or context.sumber_meta))
+    lines.append(_batasan_kualitas())
     lines.append(
-        "Tulis 2-3 kalimat: mengapa kombinasi ini cocok untuk kebutuhan gizi "
-        "dan anggaran pengguna. Sebutkan kekuatan utamanya (misal protein hewani "
-        "atau sayur lokal) tanpa mengarang angka di luar data di atas."
+        "Tulis 2-3 kalimat: jelaskan kombinasi ini berdasarkan data gizi dan "
+        "anggaran di atas. Jangan mengarang angka di luar data di atas."
     )
     return "\n".join(lines)
 
@@ -337,10 +409,11 @@ def _plan_prompt_sppg(context: PlanContext) -> str:
         lines.append(f"Biaya bahan: {_rupiah(context.total_biaya)} per porsi")
     if context.anggaran is not None:
         lines.append(f"Anggaran: {_rupiah(context.anggaran)} per porsi")
+    lines.extend(_baris_kualitas(context.kualitas_gizi or context.sumber_meta))
+    lines.append(_batasan_kualitas())
     lines.append(
-        "Tulis 2-3 kalimat untuk petugas SPPG: mengapa paket ini memenuhi target "
-        "gizi kelompok tersebut dan tetap dalam anggaran. Sebutkan komponen "
-        "utamanya tanpa mengarang angka di luar data di atas."
+        "Tulis 2-3 kalimat untuk petugas SPPG berdasarkan data di atas. "
+        "Sebutkan komponen utamanya tanpa mengarang angka, status, atau sumber."
     )
     return "\n".join(lines)
 
@@ -365,10 +438,14 @@ def _plan_fallback_sppg(context: PlanContext) -> str:
     if context.daftar_menu:
         kunci = ", ".join(row.split(":")[-1].strip() for row in context.daftar_menu[:3])
         kalimat.append(f"Komponen utamanya {kunci}.")
-    kalimat.append(
-        "Semua komponen wajib tetap tersedia agar gizi seimbang dan petugas dapat "
-        "menjalankannya sesuai pagu BGN."
-    )
+    kualitas = _baris_kualitas(context.kualitas_gizi or context.sumber_meta)
+    if kualitas:
+        kalimat.append(kualitas[0] + ".")
+    else:
+        kalimat.append(
+            "Status verifikasi gizi tidak disertakan; angka bukan klaim hasil pengukuran."
+        )
+    kalimat.append("Petugas perlu memeriksa status kualitas data sebelum menjalankannya.")
     return " ".join(kalimat)
 
 
@@ -377,8 +454,8 @@ def plan_fallback(context: PlanContext) -> str:
     if context.is_sppg:
         return _plan_fallback_sppg(context)
     kalimat = [
-        f"Paket {context.n_waktu_makan} waktu makan ini disusun agar memenuhi "
-        "kebutuhan gizi harian keluarga dengan biaya terkendali."
+        f"Paket {context.n_waktu_makan} waktu makan ini disusun oleh mesin "
+        "rekomendasi dari data gizi dan harga yang tersedia."
     ]
     if context.total_biaya is not None and context.anggaran is not None:
         status = "masih dalam" if context.total_biaya <= context.anggaran else "sedikit di atas"
@@ -388,15 +465,21 @@ def plan_fallback(context: PlanContext) -> str:
         )
     if context.energi_pct is not None:
         kalimat.append(
-            f"Paket ini memenuhi sekitar {context.energi_pct:.0f}% kebutuhan energi "
-            f"dan {context.protein_pct or 0:.0f}% protein harian."
+            f"Pemenuhan energi sekitar {context.energi_pct:.0f}% dari target harian"
+            + (f" dan protein {context.protein_pct:.0f}%." if context.protein_pct is not None else ".")
         )
     if context.daftar_menu:
         kunci = ", ".join(
             context.daftar_menu[0].split(": ")[-1].split(", ")[:3]
         )
         kalimat.append(f"Menu utamanya antara lain {kunci}.")
-    kalimat.append("Semua bahan mudah ditemukan di pasar lokal Madiun.")
+    kualitas = _baris_kualitas(context.kualitas_gizi or context.sumber_meta)
+    if kualitas:
+        kalimat.append(kualitas[0] + ".")
+    else:
+        kalimat.append(
+            "Status verifikasi gizi tidak disertakan; angka bukan klaim hasil pengukuran."
+        )
     return " ".join(kalimat)
 
 

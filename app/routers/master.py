@@ -6,7 +6,7 @@ Semua endpoint dilindungi RBAC admin.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
@@ -16,6 +16,7 @@ from app.core.deps import require_roles
 from app.db.session import get_db
 from app.models.catalog import (
     Ingredient,
+    IngredientAllergen,
     LocalAvailability,
     NutritionFact,
     Region,
@@ -83,10 +84,18 @@ def list_ingredients(db: Session = Depends(get_db), _: User = AdminDep) -> list[
         .group_by(RecipeIngredient.ingredient_id)
         .all()
     )
+    alergen: dict[int, list[dict]] = {}
+    for a in db.query(IngredientAllergen).order_by(IngredientAllergen.id).all():
+        alergen.setdefault(a.ingredient_id, []).append({
+            'token': a.token, 'status': a.status,
+            'cross_contamination_risk': a.cross_contamination_risk,
+            'source': a.source, 'data_status': a.data_status,
+        })
     hasil = []
     for item in items:
         row = IngredientOut.model_validate(item)
         row.used_in_menus = counts.get(item.id, 0)
+        row.allergen_details = alergen.get(item.id, [])
         hasil.append(row)
     return hasil
 
@@ -159,10 +168,12 @@ def upsert_nutrition(
         .filter(NutritionFact.ingredient_id == ingredient_id)
         .one_or_none()
     )
-    if fact is None:
+    baru = fact is None
+    if baru:
         fact = NutritionFact(ingredient_id=ingredient_id)
         db.add(fact)
-    for key, value in payload.model_dump().items():
+    data = payload.model_dump() if baru else payload.model_dump(exclude_unset=True)
+    for key, value in data.items():
         setattr(fact, key, value)
     db.commit()
     db.refresh(fact)
@@ -459,6 +470,13 @@ def nutrition_grid(db: Session = Depends(get_db), _: User = AdminDep) -> list[Nu
             .filter(RecipeIngredient.ingredient_id == ingredient_id)
             .count()
         )
+    alergen: dict[int, list[dict]] = {}
+    for a in db.query(IngredientAllergen).order_by(IngredientAllergen.id).all():
+        alergen.setdefault(a.ingredient_id, []).append({
+            'token': a.token, 'status': a.status,
+            'cross_contamination_risk': a.cross_contamination_risk,
+            'source': a.source, 'data_status': a.data_status,
+        })
     rows = []
     for ins in db.query(Ingredient).order_by(Ingredient.name):
         nz = gizi.get(ins.id)
@@ -472,6 +490,15 @@ def nutrition_grid(db: Session = Depends(get_db), _: User = AdminDep) -> list[Nu
             price_per_kg=float(p.price) if p else None,
             price_source=p.source if p else None,
             price_status=p.status.value if p else None,
+            condition=getattr(ins, 'condition', None),
+            identity_status=getattr(ins, 'identity_status', None),
+            density_g_per_ml=(
+                float(ins.density_g_per_ml)
+                if getattr(ins, 'density_g_per_ml', None) is not None else None
+            ),
+            data_status=getattr(ins, 'data_status', None),
+            source_data=getattr(ins, 'source_data', None),
+            allergen_details=alergen.get(ins.id, []),
             nutrition=NutritionFactIn.model_validate(nz) if nz else None,
         ))
     return rows
@@ -496,20 +523,32 @@ def update_nutrition_grid(
     if payload.nutrition is not None:
         fact = (db.query(NutritionFact)
                 .filter(NutritionFact.ingredient_id == ingredient_id).one_or_none())
-        if fact is None:
+        baru = fact is None
+        if baru:
             fact = NutritionFact(ingredient_id=ingredient_id)
             db.add(fact)
-        for key, value in payload.nutrition.model_dump().items():
+        data = (payload.nutrition.model_dump() if baru
+                else payload.nutrition.model_dump(exclude_unset=True))
+        for key, value in data.items():
             setattr(fact, key, value)
     if payload.price_per_kg is not None:
         terakhir = (db.query(Price).filter(Price.ingredient_id == ingredient_id)
                     .order_by(Price.recorded_date.desc(), Price.id.desc()).first())
         if terakhir is None or float(terakhir.price) != payload.price_per_kg:
+            from app.services.price_normalization import normalize_ingredient_price
+
+            norm = normalize_ingredient_price(payload.price_per_kg, 'kg')
             db.add(Price(
                 ingredient_id=ingredient_id, region_id=None,
-                price=payload.price_per_kg, unit='kg',
+                price=norm["normalized_price"], unit='kg',
                 recorded_date=date.today(), source_type=PriceSourceType.MANUAL,
-                source='koreksi admin', status=PriceStatus.APPROVED))
+                source='koreksi admin', status=PriceStatus.APPROVED,
+                source_name='koreksi admin', source_date=date.today(),
+                collected_at=datetime.now(),
+                original_price=norm["original_price"], original_unit=norm["original_unit"],
+                normalized_price=norm["normalized_price"], normalized_unit=norm["normalized_unit"],
+                location=None, verification_status="REVIEWED",
+                expires_at=date.today() + timedelta(days=90), dataset_version='5B323'))
     db.commit()
     from app.services.engine_data import hitung_gizi_semua_menu
 

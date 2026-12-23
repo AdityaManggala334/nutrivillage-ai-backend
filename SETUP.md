@@ -133,7 +133,6 @@ Health check: <http://127.0.0.1:8000/health>
 | `DATABASE_URL` | MySQL lokal | Format TiDB: `mysql+pymysql://<user>.<root>:<pass>@<host>:4000/<db>?charset=utf8mb4` |
 | `DATABASE_SSL_CA` | kosong | Isi file PEM (deploy) atau path `.pem` (lokal). Wajib untuk TiDB Cloud |
 | `SKIP_CREATE_DATABASE` | `false` | Set `1` untuk DB terkelola (TiDB Serverless tidak mengizinkan `CREATE DATABASE`) |
-| `SEED_CONTENT` | `false` | `1` = isi katalog contoh (bahan, resep, harga, artikel). **Jangan** `1` di produksi |
 | `RESET_DATA` | `false` | `1` = **hapus seluruh data** saat boot. Hanya untuk mengosongkan DB milik sendiri |
 | `BOOTSTRAP_ADMIN_EMAIL/PASSWORD` | kosong | Bila diisi, admin awal dibuat (hanya jika belum ada) |
 | `JWT_SECRET` | nilai dev | **Harus sama** dengan `JWT_SECRET` di `web-next/.env.local` |
@@ -200,5 +199,5 @@ dipakai untuk LLM lokal maupun API cloud — cukup ganti environment:
   riwayat & favorit (`history_entries`, `favorites`), serta meal planner & daftar
   belanja (`meal_plans`, `shopping_lists`, `shopping_list_items`).
 - Yang **tidak** diambil dari database: algoritma Recommendation Engine (SAW) yang
-  menghitung skor saat request. Agar ada bahan uji, set `SEED_CONTENT=1` lalu jalankan
-  `python scripts/init_db.py` (kembalikan ke `0` setelahnya).
+  menghitung skor saat request. Agar ada data katalog, impor dataset final melalui
+  script di `scripts/` (mis. `python scripts/import_final_dataset.py`).

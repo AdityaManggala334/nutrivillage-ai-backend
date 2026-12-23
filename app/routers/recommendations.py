@@ -115,11 +115,15 @@ def meta(db: Session = Depends(get_db)) -> dict:
         'bobot_saw': bobot,
         'bobot_dipakai': snapshot['bobot'],
         'bahan_tanpa_harga': snapshot['bahan_tanpa_harga'],
-        # Satuan bahan yang tidak ada di tabel konversi dihitung dengan asumsi
-        # 100 g per bagian. Admin perlu tahu supaya bisa memperbaiki datanya.
+        # Satuan bahan yang tidak ada di tabel konversi kini MENOLAK dihitung:
+        # menunya masuk `menu_tidak_valid` agar admin memperbaiki satuannya.
         'satuan_tidak_dikenal': snapshot.get('satuan_tidak_dikenal') or [],
+        'menu_tidak_valid': snapshot.get('menu_tidak_valid') or [],
         'catatan_bobot': ('bobot di system_config dinormalkan ulang bila '
                           'jumlahnya bukan 1,0'),
+        # Metadata kualitas/provenansi disalin dari snapshot; router tidak
+        # menghitung ulang status maupun mengubah angka.
+        'kualitas_meta': snapshot.get('kualitas_meta') or {},
     }
 
 

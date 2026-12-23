@@ -8,7 +8,9 @@ dan tidak bisa menghapus baris yang sudah diputuskan admin.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, datetime
+
+from app.services.price_normalization import normalize_ingredient_price
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
@@ -101,16 +103,30 @@ def kirim_harga(
             status_code=status.HTTP_404_NOT_FOUND, detail="Bahan tidak ditemukan."
         )
 
+    norm = normalize_ingredient_price(payload.price, payload.unit)
+    sumber_tanggal = payload.recorded_date or date.today()
     harga = Price(
         ingredient_id=bahan.id,
         region_id=payload.region_id,
-        price=payload.price,
-        unit=payload.unit,
-        recorded_date=payload.recorded_date or date.today(),
+        price=norm["normalized_price"] if norm["normalized_price"] is not None else norm["original_price"],
+        unit=norm["normalized_unit"] or norm["original_unit"][:20],
+        recorded_date=sumber_tanggal,
         source_type=PriceSourceType.LAPANGAN,
         source=payload.source.strip(),
         status=PriceStatus.PENDING,
         created_by=user.id,
+        source_name=payload.source.strip()[:160],
+        source_date=payload.recorded_date,
+        collected_at=datetime.now(),
+        original_price=norm["original_price"],
+        original_unit=norm["original_unit"],
+        normalized_price=norm["normalized_price"],
+        normalized_unit=norm["normalized_unit"],
+        normalization_note=norm["note"],
+        location=None,
+        verification_status="UNVERIFIED",
+        expires_at=(sumber_tanggal + timedelta(days=90)) if payload.recorded_date else None,
+        dataset_version="5B323",
     )
     db.add(harga)
     db.commit()

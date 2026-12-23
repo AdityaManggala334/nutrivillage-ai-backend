@@ -15,6 +15,12 @@ Aturan yang dipakai:
 """
 from __future__ import annotations
 
+import math
+import numbers
+import re
+from collections.abc import Mapping
+from decimal import Decimal, ROUND_FLOOR
+
 SLOT_URUTAN = ('pokok', 'hewani', 'nabati', 'sayur', 'buah', 'susu')
 
 #: Nama waktu makan dalam satu hari (FR-05 revisi: semua waktu makan penuh,
@@ -50,6 +56,235 @@ SHARE_WAKTU_MAKAN = MEAL_SHARES[5]
 
 #: Berapa banyak waktu makan yang didukung mesin. SKPL V4 FR-05 revisi.
 MAKS_WAKTU_MAKAN = 5
+
+#: Urutan kanonik sesi makan (bukan slot MBG).
+URUT_SESI = ('sarapan', 'selingan_pagi', 'makan_siang', 'selingan_sore',
+             'makan_malam')
+SLOT_UTAMA = ('sarapan', 'makan_siang', 'makan_malam')
+
+#: Bobot dasar distribusi. ENERGI dan ANGGARAN adalah dua konfigurasi
+#: independen: nilainya sama hari ini, tetapi tidak boleh saling bergantung.
+BOBOT_ENERGI_SESI = {
+    'sarapan': 0.20, 'selingan_pagi': 0.10, 'makan_siang': 0.35,
+    'selingan_sore': 0.10, 'makan_malam': 0.25,
+}
+BOBOT_ANGGARAN_SESI = {
+    'sarapan': 0.20, 'selingan_pagi': 0.10, 'makan_siang': 0.35,
+    'selingan_sore': 0.10, 'makan_malam': 0.25,
+}
+
+#: Kebijakan produk sementara: satu sesi selingan paling banyak 15% alokasi.
+CAP_SELINGAN_SESI = 0.15
+
+
+def hitung_sesi(slots) -> dict:
+    """Pisahkan jumlah makan utama, selingan, dan total sesi.
+
+    Aturan sama dengan validator ``ProfilKeluargaIn``: duplikat dan slot asing
+    ditolak (bukan dihapus diam-diam), minimal 2 dan maksimal 3 makan utama,
+    maksimal 2 selingan, total maksimal 5. Urutan hasil selalu kanonik
+    ``URUT_SESI``.
+    """
+    daftar = list(slots)
+    dilihat = set()
+    duplikat = []
+    for s in daftar:
+        if s in dilihat and s not in duplikat:
+            duplikat.append(s)
+        dilihat.add(s)
+    if duplikat:
+        raise ValueError(f'slot waktu makan duplikat: {duplikat}')
+    asing = [s for s in daftar if s not in URUT_SESI]
+    if asing:
+        raise ValueError(f'slot waktu makan tidak dikenal: {asing}')
+    urut = [s for s in URUT_SESI if s in dilihat]
+    utama = [s for s in urut if s in SLOT_UTAMA]
+    selingan = [s for s in urut if s in SELINGAN_SLOTS]
+    if len(utama) < 2:
+        raise ValueError(
+            'Minimal 2 makan utama (sarapan, makan siang, makan malam).')
+    if len(utama) > 3:
+        raise ValueError('Maksimal 3 makan utama.')
+    if len(selingan) > 2:
+        raise ValueError('Maksimal 2 sesi selingan.')
+    if len(urut) > MAKS_WAKTU_MAKAN:
+        raise ValueError('Total sesi makan maksimum 5.')
+    return {
+        'slots': tuple(urut),
+        'main_meals_count': len(utama),
+        'snack_sessions_count': len(selingan),
+        'total_meal_sessions': len(urut),
+    }
+
+
+def validasi_faktor(nilai) -> float:
+    """Faktor porsi keluarga wajib numerik, finite, dan > 0."""
+    if nilai is None:
+        raise ValueError('faktor keluarga tidak boleh kosong.')
+    if isinstance(nilai, bool) or not isinstance(nilai, numbers.Real):
+        raise ValueError('faktor keluarga harus berupa angka.')
+    angka = float(nilai)
+    if not math.isfinite(angka):
+        raise ValueError('faktor keluarga harus hingga (bukan NaN/infinity).')
+    if angka <= 0:
+        raise ValueError('faktor keluarga harus lebih besar dari 0.')
+    return angka
+
+
+def _angka_hingga(nilai, nama: str) -> float:
+    if isinstance(nilai, bool) or not isinstance(nilai, numbers.Real):
+        raise ValueError(f'{nama} harus berupa angka.')
+    angka = float(nilai)
+    if not math.isfinite(angka):
+        raise ValueError(f'{nama} harus bernilai hingga (bukan NaN/infinity).')
+    return angka
+
+
+def _validasi_cap(cap, ada_selingan: bool) -> float:
+    angka = _angka_hingga(cap, 'cap')
+    if angka < 0:
+        raise ValueError(f'cap tidak boleh negatif: {cap!r}.')
+    if angka > 1:
+        raise ValueError(f'cap tidak boleh lebih dari 1: {cap!r}.')
+    if angka == 0 and ada_selingan:
+        raise ValueError('cap=0 tidak boleh saat ada slot selingan terpilih.')
+    return angka
+
+
+def _bobot_terpilih(urut, basis) -> dict:
+    if not isinstance(basis, Mapping):
+        raise ValueError('basis bobot harus berupa mapping slot -> angka.')
+    hilang = [s for s in urut if s not in basis]
+    if hilang:
+        raise ValueError(f'bobot tidak tersedia untuk slot: {hilang}')
+    bobot = {}
+    for s in urut:
+        nilai = basis[s]
+        if isinstance(nilai, bool) or not isinstance(nilai, numbers.Real):
+            raise ValueError(f'bobot slot {s} bukan angka valid: {nilai!r}')
+        angka = float(nilai)
+        if not math.isfinite(angka):
+            raise ValueError(f'bobot slot {s} bukan angka hingga: {nilai!r}')
+        if angka < 0:
+            raise ValueError(f'bobot slot {s} negatif: {nilai!r}')
+        if angka == 0:
+            raise ValueError(
+                f'bobot slot {s} nol; slot terpilih harus berbobot > 0.')
+        bobot[s] = angka
+    return bobot
+
+
+def alokasi_sesi(slots, basis=None, cap: float = CAP_SELINGAN_SESI) -> dict:
+    """Distribusikan 100% alokasi ke slot terpilih.
+
+    Bobot dasar diambil dari ``basis`` (default ``BOBOT_ENERGI_SESI``), lalu:
+
+    1. normalisasi ``bobot / total_bobot``
+    2. selingan dibatasi ``cap`` (0 < cap <= 1; default 15%)
+    3. sisa dibagikan proporsional ke makan utama menurut bobot dasar
+    4. slot yang tidak dipilih tidak muncul sama sekali (tidak dapat 0 eksplisit)
+
+    Semua masukan divalidasi sebelum menghitung; tidak ada normalisasi diam-diam
+    terhadap cap atau bobot yang tidak valid. Fungsi murni: tidak membaca
+    database dan tidak mengubah ``basis``.
+    """
+    basis = BOBOT_ENERGI_SESI if basis is None else basis
+    info = hitung_sesi(slots)
+    urut = list(info['slots'])
+    utama = [s for s in urut if s in SLOT_UTAMA]
+    ada_selingan = any(s in SELINGAN_SLOTS for s in urut)
+    cap_nilai = _validasi_cap(cap, ada_selingan)
+    bobot = _bobot_terpilih(urut, basis)
+    total = sum(bobot.values())
+    if total <= 0:
+        raise ValueError('total bobot slot terpilih harus > 0')
+
+    awal = {s: bobot[s] / total for s in urut}
+    hasil = {}
+    for s in urut:
+        if s in SELINGAN_SLOTS:
+            hasil[s] = min(awal[s], cap_nilai)
+
+    sisa = 1.0 - sum(hasil.values())
+    if sisa < -1e-12:
+        raise ValueError(f'batas selingan membuat sisa negatif: {sisa}.')
+    sisa = max(0.0, sisa)
+    bobot_utama = sum(bobot[s] for s in utama)
+    for s in utama:
+        hasil[s] = sisa * (bobot[s] / bobot_utama)
+
+    if abs(sum(hasil.values()) - 1.0) > 1e-9:
+        raise ValueError('total distribusi tidak 100%')
+    return {s: hasil[s] for s in urut}
+
+
+def _total_rupiah(nilai) -> int:
+    if isinstance(nilai, bool) or not isinstance(nilai, numbers.Real):
+        raise ValueError(
+            'total anggaran harus berupa bilangan rupiah bulat nonnegatif.')
+    angka = float(nilai)
+    if not math.isfinite(angka):
+        raise ValueError(
+            'total anggaran harus bernilai hingga (bukan NaN/infinity).')
+    if angka < 0:
+        raise ValueError(f'total anggaran tidak boleh negatif: {nilai!r}.')
+    if angka != int(angka):
+        raise ValueError(f'total anggaran harus bilangan bulat: {nilai!r}.')
+    return int(angka)
+
+
+def _proporsi_rupiah(shares):
+    if not isinstance(shares, Mapping):
+        raise ValueError('shares harus berupa mapping slot -> proporsi.')
+    if not shares:
+        raise ValueError('shares tidak boleh kosong.')
+    asing = [s for s in shares if s not in URUT_SESI]
+    if asing:
+        raise ValueError(f'slot tidak dikenal pada shares: {asing}')
+    proporsi = {}
+    for s, nilai in shares.items():
+        if isinstance(nilai, bool) or not isinstance(nilai, numbers.Real):
+            raise ValueError(f'proporsi slot {s} bukan angka valid: {nilai!r}')
+        angka = float(nilai)
+        if not math.isfinite(angka):
+            raise ValueError(f'proporsi slot {s} bukan angka hingga: {nilai!r}')
+        if angka < 0:
+            raise ValueError(f'proporsi slot {s} negatif: {nilai!r}')
+        proporsi[s] = Decimal(str(angka))
+    jumlah = sum(proporsi.values(), Decimal('0'))
+    if abs(jumlah - Decimal('1')) > Decimal('1e-6'):
+        raise ValueError(f'jumlah proporsi harus 1,0 (didapat {jumlah}).')
+    return proporsi, jumlah
+
+
+def alokasi_anggaran_rupiah(total_anggaran, shares) -> dict:
+    """Ubah distribusi proporsi menjadi nominal rupiah bulat.
+
+    Metode sisa-terbesar (largest remainder) dengan aritmetika Decimal: kuota
+    tiap sesi dibulatkan ke bawah, lalu sisa rupiah dibagikan satu per satu
+    menurut pecahan terbesar. Pecahan sama dipecah dengan urutan kanonik
+    ``URUT_SESI``. Total hasil selalu tepat sama dengan ``total_anggaran``.
+    Tidak memutasi ``shares``.
+    """
+    total = _total_rupiah(total_anggaran)
+    proporsi, jumlah = _proporsi_rupiah(shares)
+    efektif = {s: p / jumlah for s, p in proporsi.items()}
+    total_desimal = Decimal(total)
+    kuota = {s: total_desimal * efektif[s] for s in proporsi}
+    dasar = {s: int(k.to_integral_value(rounding=ROUND_FLOOR))
+             for s, k in kuota.items()}
+    pecahan = {s: kuota[s] - Decimal(dasar[s]) for s in proporsi}
+    sisa = total - sum(dasar.values())
+    if not 0 <= sisa <= len(proporsi):
+        raise ValueError(f'sisa rupiah di luar batas: {sisa}.')
+    urut = sorted(proporsi, key=lambda s: (-pecahan[s], URUT_SESI.index(s)))
+    hasil = dict(dasar)
+    for s in urut[:sisa]:
+        hasil[s] += 1
+    hasil = {s: int(hasil[s]) for s in sorted(hasil, key=URUT_SESI.index)}
+    if sum(hasil.values()) != total or any(v < 0 for v in hasil.values()):
+        raise ValueError('total rupiah hasil tidak sama dengan anggaran.')
+    return hasil
 
 
 def meal_shares(n):
@@ -103,7 +338,73 @@ RASIO_UPGRADE_MAKS = 1.10
 # over_budget; lebih dari itu, mesin menurunkan kandidat termurah dulu.
 TOLERANSI_ANGGARAN = 1.15
 
-ALIAS_ALERGEN = {'santan': 'kelapa', 'dairy': 'susu', 'laktosa': 'susu'}
+#: Sinonim yang menunjuk alergen yang SAMA. Hanya sinonim, bukan penyatuan
+#: konsep berbeda: "gandum" (wheat) tidak pernah dipetakan ke "gluten"
+#: (protein gandum) dan "susu kedelai" tidak boleh menjadi "susu" (sapi).
+ALIAS_ALERGEN = {
+    'santan': 'kelapa',
+    'dairy': 'susu',
+    'laktosa': 'susu',
+    'lactose': 'susu',
+    'milk': 'susu',
+    'susu sapi': 'susu',
+    'wheat': 'gandum',
+    'terigu': 'gandum',
+    'egg': 'telur',
+    'soy': 'kedelai',
+    'soya': 'kedelai',
+    'peanut': 'kacang',
+    'kacang tanah': 'kacang',
+    'fish': 'ikan',
+    'krustasea': 'udang',
+    'crustacean': 'udang',
+}
+
+#: Frasa utuh yang artinya BUKAN alergen, melainkan "belum diperiksa".
+ALERGEN_BELUM_DIKETAHUI = ('tidak teridentifikasi', 'belum diketahui', 'unknown', 'n/a')
+
+#: Penanda bahwa kandungan allergen bergantung pada merek/produk.
+ALERGEN_BELUM_PASTI = ('tergantung produk', 'kemungkinan', 'mungkin')
+
+#: Frasa majemuk yang tidak boleh dipecah per kata (susu kedelai bukan susu sapi).
+ALERGEN_FRASA = {'susu kedelai': 'kedelai'}
+
+
+def token_alergen(teks):
+    """Pecah satu pernyataan alergen menjadi token kanonik.
+
+    Return ``(token, status)`` dengan status ``diketahui``, ``belum_pasti``,
+    atau ``belum_diketahui``. Contoh:
+
+    * ``"gandum/gluten"`` -> ``(('gandum', 'gluten'), 'diketahui')``
+    * ``"telur (tergantung produk)"`` -> ``(('telur',), 'belum_pasti')``
+    * ``"tidak teridentifikasi dari nama bahan generik"`` -> ``((), 'belum_diketahui')``
+    """
+    t = re.sub(r'\s+', ' ', str(teks or '').strip().lower())
+    if not t or any(k in t for k in ALERGEN_BELUM_DIKETAHUI):
+        return (), 'belum_diketahui'
+    if t in ALERGEN_FRASA:
+        return (ALERGEN_FRASA[t],), 'diketahui'
+    status = 'belum_pasti' if any(k in t for k in ALERGEN_BELUM_PASTI) else 'diketahui'
+    t = re.sub(r'\([^)]*\)', ' ', t)
+    token = set()
+    for bagian in re.split(r'[/,;+]| dan ', t):
+        bagian = re.sub(r'[^a-z ]', ' ', bagian).strip()
+        bagian = re.sub(r'\s+', ' ', bagian)
+        if bagian:
+            token.add(ALIAS_ALERGEN.get(bagian, bagian))
+    return tuple(sorted(token)), status
+
+
+def normal_alergen(alergi):
+    """Token alergen milik pengguna; input bebas, dipetakan ke sinonim yang sama."""
+    hasil = set()
+    for a in (alergi or ()):
+        t = re.sub(r'\s+', ' ', str(a or '').strip().lower())
+        if t:
+            hasil.add(ALIAS_ALERGEN.get(t, t))
+    return sorted(hasil)
+
 
 KELOMPOK_UMUR = (
     (1, 3, '1-3 tahun'), (4, 6, '4-6 tahun'), (7, 9, '7-9 tahun'),
@@ -194,13 +495,18 @@ def target_keluarga(snapshot, profil):
     rows = [target_anggota(snapshot, a) for a in profil.members]
     energi = sum(r['energi'] for r in rows)
     protein = sum(r['protein'] for r in rows)
-    faktor = sum(r['faktor_porsi'] for r in rows)
-    # FR-05 revisi: target energi, protein, mikro, dan anggaran dibagi ke tiap
-    # waktu makan memakai MEAL_SHARES (bukan rata), lalu diskalakan faktor porsi.
-    n_utama = min(max(profil.meals_per_day, 1), MAKS_WAKTU_MAKAN)
-    n_selingan = 0
+    faktor = sum((validasi_faktor(r.get('faktor_porsi')) for r in rows), 0.0)
+    faktor = validasi_faktor(faktor)
+    # meal_slots adalah sumber kebenaran jumlah sesi; meals_per_day hanya
+    # fallback kompatibilitas bila slot tidak dikirim.
+    slots = tuple(getattr(profil, 'meal_slots', ()) or ()) or default_meal_slots(
+        profil.meals_per_day)
+    sesi = hitung_sesi(slots)
+    n_utama = sesi['main_meals_count']
+    n_selingan = sesi['snack_sessions_count']
     porsi_utama = faktor * n_utama
     total_porsi = porsi_utama
+    andil = alokasi_sesi(sesi['slots'], BOBOT_ENERGI_SESI)
     mikro = {}
     for kunci, kolom in (('kalsium_mg', 'kalsium_mg'), ('besi_mg', 'besi_mg'),
                         ('vitamin_a_mcg', 'vitamin_a_mcg'),
@@ -211,7 +517,7 @@ def target_keluarga(snapshot, profil):
     return {
         'anggota': rows, 'energi': energi, 'protein': protein, 'faktor': faktor,
         'n_utama': n_utama, 'n_selingan': n_selingan, 'mikro': mikro,
-        'andil': meal_shares(n_utama),
+        'andil': tuple(andil[s] for s in sesi['slots']),
         'porsi_utama': round(bagi, 2),
         'anggaran_per_porsi': round(profil.daily_budget / total_porsi) if total_porsi else 0,
         'energi_per_porsi': energi / bagi if bagi else 0,
@@ -362,6 +668,13 @@ def kolam_slot(layak, slots, tk, tp, mikro, anggaran, bobot, preferences, sudah_
         tk_s = tk * SLOT_SHARE[s]['kcal'] / tot_k
         tp_s = tp * SLOT_SHARE[s]['protein'] / tot_p
         bahan = (murni or raw)
+        # Menu dengan makro tidak tersedia tidak dinilai seolah 0 kkal. Kalau
+        # seluruh kandidat slot begitu, dipakai apa adanya agar slot tidak
+        # kosong; menu tetap membawa penanda `gizi_tidak_tersedia`.
+        lengkap = [m for m in bahan
+                   if 'kalori' not in m.get('gizi_tidak_tersedia', ())
+                   and 'protein' not in m.get('gizi_tidak_tersedia', ())]
+        bahan = lengkap or bahan
         # Dua arah: kandidat harus minimal 40% target slot (gizi cukup) DAN
         # tidak melebihi 150% target slot (tidak menumpuk energi). Kandidat
         # yang kelebihan tetap masuk bila kolam jadi kosong (lihat fallback
@@ -429,7 +742,12 @@ def rakit_paket(layak, slots, anggaran, tk, tp, mikro, bobot, mode='komponen',
                       'vitamin_c_mg': round(m['vitamin_c_mg']),
                       'gula_g': round(m['gula_g'], 1), 'natrium_mg': round(m['natrium_mg']),
                       'skor': {k: round(m[k], 3) for k in ('N', 'A', 'M', 'L', 'SAW')},
-                      'alergen': list(m['alergen'])})
+                      'alergen': list(m['alergen']),
+                      'gizi_meta': m.get('gizi_meta') or {},
+                      'alergen_meta': m.get('alergen_meta') or {},
+                      'ketersediaan_meta': m.get('ketersediaan_meta') or {},
+                      'sumber_meta': m.get('sumber_meta') or {},
+                      'komposisi_meta': m.get('komposisi_meta') or []})
         sisa -= m['biaya']
         terisi.update(tutup)
 
@@ -532,7 +850,12 @@ def upgrade_paket(paket, kolam, baca_sisa, tk=0.0, tp=0.0, sudah_dipakai=()):
                     'vitamin_c_mg': round(m['vitamin_c_mg']),
                     'gula_g': round(m['gula_g'], 1), 'natrium_mg': round(m['natrium_mg']),
                     'skor': {k: round(m[k], 3) for k in ('N', 'A', 'M', 'L', 'SAW')},
-                    'alergen': list(m['alergen'])}
+                    'alergen': list(m['alergen']),
+                    'gizi_meta': m.get('gizi_meta') or {},
+                    'alergen_meta': m.get('alergen_meta') or {},
+                    'ketersediaan_meta': m.get('ketersediaan_meta') or {},
+                    'sumber_meta': m.get('sumber_meta') or {},
+                    'komposisi_meta': m.get('komposisi_meta') or []}
 
 
 def ringkas_paket(paket, anggaran, tk, tp):

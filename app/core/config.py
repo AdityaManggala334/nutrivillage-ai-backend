@@ -4,6 +4,45 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEV_JWT_SECRET = "nutrivillage-dev-secret-change-me"
+_MIN_JWT_SECRET_LEN = 32
+_MIN_JWT_UNIQUE_CHARS = 12
+_JWT_PLACEHOLDER_MARKERS = (
+    "change-me",
+    "changeme",
+    "example",
+    "placeholder",
+    "your-",
+    "ganti",
+)
+
+
+def jwt_secret_problem(raw: str | None) -> str | None:
+    """Alasan JWT_SECRET tidak aman untuk production, tanpa mengembalikan nilainya."""
+    value = (raw or "").strip()
+    if not value:
+        return "kosong"
+    if value == DEV_JWT_SECRET:
+        return "masih memakai default development"
+    low = value.lower()
+    if any(marker in low for marker in _JWT_PLACEHOLDER_MARKERS):
+        return "terdeteksi placeholder"
+    if len(value) < _MIN_JWT_SECRET_LEN:
+        return f"minimal {_MIN_JWT_SECRET_LEN} karakter"
+    if len(set(value)) < _MIN_JWT_UNIQUE_CHARS:
+        return "variasi karakter terlalu rendah"
+    classes = sum(
+        (
+            any(c.islower() for c in value),
+            any(c.isupper() for c in value),
+            any(c.isdigit() for c in value),
+            any(not c.isalnum() for c in value),
+        )
+    )
+    if classes < 2:
+        return "minimal dua jenis karakter"
+    return None
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -22,7 +61,7 @@ class Settings(BaseSettings):
 
     # HARUS sama dengan JWT_SECRET pada frontend Next.js (web-next/.env.local)
     # agar token yang ditandatangani backend bisa diverifikasi middleware/Route Handler.
-    jwt_secret: str = "nutrivillage-dev-secret-change-me"
+    jwt_secret: str = DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 8
 
@@ -52,10 +91,6 @@ class Settings(BaseSettings):
 
     # Seed akun demo publik. WAJIB false di produksi (default true untuk dev).
     seed_demo_accounts: bool = True
-
-    # Seed data katalog & konten contoh (bahan, resep, harga, artikel, dst.).
-    # Produksi memakai default False — data diisi manual lewat panel admin.
-    seed_content: bool = False
 
     # SAKLAR BERBAHAYA: mengosongkan seluruh data aplikasi saat startup
     # (kecuali akun admin, system_config, regions, budget_policies).
@@ -90,6 +125,15 @@ class Settings(BaseSettings):
     imagekit_url_endpoint: str = ""
     imagekit_sppg_folder: str = "/sppg-documents"
 
+    # --- Scraper harga SISKAPERBAPO Jatim -----------------------------------
+    # Jadwal harian (jam WIB) dapat diubah lewat environment tanpa mengubah kode.
+    scraper_enabled: bool = True
+    scraper_schedule_time: str = "13:00"
+    scraper_timezone: str = "Asia/Jakarta"
+    scraper_max_retries: int = 3
+    scraper_retry_delay_seconds: float = 2.0
+    scraper_timeout_seconds: float = 30.0
+
     @property
     def is_production(self) -> bool:
         return self.environment.strip().lower() in {"production", "prod"}
@@ -103,9 +147,11 @@ class Settings(BaseSettings):
         if not self.is_production:
             return
         problems: list[str] = []
-        if self.jwt_secret.strip() in {"", "nutrivillage-dev-secret-change-me"}:
+        masalah_jwt = jwt_secret_problem(self.jwt_secret)
+        if masalah_jwt:
             problems.append(
-                "JWT_SECRET masih default/kosong. Set nilai rahasia acak yang kuat."
+                f"JWT_SECRET tidak aman untuk production ({masalah_jwt}). "
+                "Gunakan secret acak yang kuat dan sama dengan frontend."
             )
         if "root:@127.0.0.1" in self.database_url or "@localhost" in self.database_url:
             problems.append(

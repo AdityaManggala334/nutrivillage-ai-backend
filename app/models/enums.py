@@ -75,6 +75,31 @@ class PriceSourceType(str, Enum):
     LAPANGAN = "lapangan"
 
 
+class VerificationStatus(str, Enum):
+    """Status verifikasi/kualitas data harga (5B.3.23)."""
+
+    UNVERIFIED = "UNVERIFIED"
+    REVIEWED = "REVIEWED"
+    VERIFIED = "VERIFIED"
+    REJECTED = "REJECTED"
+    EXPIRED = "EXPIRED"
+    NOT_AVAILABLE = "NOT_AVAILABLE"
+
+
+class MarketMenuCategory(str, Enum):
+    """Sembilan kategori menu siap santap (tetap, tidak diperluas)."""
+
+    MAKANAN_LENGKAP = "MAKANAN_LENGKAP"
+    MAKANAN_POKOK = "MAKANAN_POKOK"
+    LAUK_HEWANI = "LAUK_HEWANI"
+    LAUK_NABATI = "LAUK_NABATI"
+    SAYURAN = "SAYURAN"
+    BUAH = "BUAH"
+    MAKANAN_RINGAN = "MAKANAN_RINGAN"
+    MINUMAN = "MINUMAN"
+    OTHER = "OTHER"
+
+
 class PriceVerificationStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"
@@ -84,12 +109,15 @@ class SeasonalStatus(str, Enum):
     IN_SEASON = "in_season"
     SHOULDER = "shoulder"
     OFF_SEASON = "off_season"
+    UNKNOWN = "unknown"
 
 
 class LocalLevel(str, Enum):
     ABUNDANT = "abundant"
     AVAILABLE = "available"
     LIMITED = "limited"
+    NOT_AVAILABLE = "not_available"
+    UNKNOWN = "unknown"
 
 
 class MbgSlot(str, Enum):
@@ -155,3 +183,71 @@ class ArticleCategory(str, Enum):
 class HistoryKind(str, Enum):
     RECOMMENDATION = "recommendation"
     MEAL_PLAN = "meal-plan"
+
+
+# ---------------------------------------------------------------------------
+# Kosakata Dataset V2. Disimpan sebagai kolom String (bukan ENUM database) agar
+# ALTER TABLE pada database yang sudah berjalan tetap ringan dan aman. Nilai
+# yang sah divalidasi di lapisan impor, bukan ditebak di sini.
+#
+# DataStatus adalah satu-satunya kosakata kualitas data. Status ini terpisah
+# dari IdentityStatus, PriceStatus, PriceVerificationStatus, StatusDataNutrisi,
+# IngredientCondition, LocalLevel, dan SeasonalStatus.
+# ---------------------------------------------------------------------------
+class DataStatus(str, Enum):
+    """Status kualitas data kanonik.
+
+    - verified: didukung sumber yang dapat ditelusuri dan sudah diverifikasi.
+    - reviewed: ditinjau manusia/ahli, belum tentu sumber primer.
+    - estimated: estimasi dengan metode terdokumentasi.
+    - unverified: nilai tersedia tetapi belum diverifikasi.
+    - unknown: nilai atau status belum diketahui.
+    - not_available: nilai dinyatakan tidak tersedia dalam ruang lingkup.
+
+    ``data_status`` tingkat record bukan status otomatis setiap nilai, dan
+    ``not_applicable`` bukan status kualitas kanonik.
+    """
+
+    VERIFIED = "verified"
+    REVIEWED = "reviewed"
+    ESTIMATED = "estimated"
+    UNVERIFIED = "unverified"
+    UNKNOWN = "unknown"
+    NOT_AVAILABLE = "not_available"
+
+
+class PriceBasis(str, Enum):
+    """Basis berat yang diukur ketika harga dicatat.
+
+    ``gross``      = harga bahan utuh; kebutuhan beli = bersih / BDD.
+    ``net_edible`` = harga bahan siap pakai; BDD tidak boleh diterapkan lagi.
+    ``processed``  = harga produk olahan/kemasan.
+    """
+
+    GROSS = "gross"
+    NET_EDIBLE = "net_edible"
+    PROCESSED = "processed"
+
+
+class IngredientCondition(str, Enum):
+    SEGAR = "segar"
+    MENTAH = "mentah"
+    KERING_MENTAH = "kering_mentah"
+    KERING = "kering"
+    MATANG = "matang"
+    OLAHAN = "olahan"
+    BELUM_DIKETAHUI = "belum_diketahui"
+
+
+class IdentityStatus(str, Enum):
+    JELAS = "jelas"
+    AMBIGU = "ambigu"
+    BELUM_DIKETAHUI = "belum_diketahui"
+
+
+class AllergenStatus(str, Enum):
+    """Status satu baris alergen. ``BELUM_DIKETAHUI`` bukan berarti bebas."""
+
+    KANDIDAT = "kandidat"
+    BELUM_DIKETAHUI = "belum_diketahui"
+    TERVERIFIKASI = "terverifikasi"

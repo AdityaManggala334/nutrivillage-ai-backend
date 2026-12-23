@@ -25,7 +25,8 @@ sys.path.insert(0, str(ROOT))
 from app.db.session import Base  # noqa: E402
 from app.models.content import FoodSafetyInfo  # noqa: E402
 from app.models.catalog import (  # noqa: E402
-    Ingredient, LocalAvailability, NutritionFact, Region, SeasonalAvailability,
+    Ingredient, IngredientAllergen, LocalAvailability, NutritionFact, Region,
+    SeasonalAvailability,
 )
 from app.models.enums import MbgSlot  # noqa: E402
 from app.models.planning import SystemConfig  # noqa: E402
@@ -40,7 +41,7 @@ from app.services.dataset_import import DatasetTidakValid, impor_teks  # noqa: E
 from app.services.engine_data import hitung_gizi_semua_menu  # noqa: E402
 from scripts.import_nutrivillage_dataset import BAWAAN, muat  # noqa: E402
 
-TABEL = [Region, Ingredient, NutritionFact, Price, PriceHistory,
+TABEL = [Region, Ingredient, IngredientAllergen, NutritionFact, Price, PriceHistory,
          Recipe, RecipeIngredient,
          RecipeNutrition, SeasonalAvailability, LocalAvailability,
          NutritionStandard, AnthropometryStandard, SystemConfig,
@@ -238,11 +239,22 @@ def test_andil_waktu_makan_mengikuti_frekuensi(db):
     assert (r['waktu_makan'][2]['anggaran_per_porsi']
             > r['waktu_makan'][0]['anggaran_per_porsi'])
 
-    for n, pola in ((2, [0.45, 0.55]), (3, [0.25, 0.40, 0.35]),
-                    (4, [0.25, 0.35, 0.15, 0.25])):
+    # Alokasi baru mengikuti identitas slot via alokasi_sesi(), bukan
+    # MEAL_SHARES posisional lama.
+    for n in (2, 3, 4):
         hasil = recommender.rekomendasi_keluarga(
             db, ProfilKeluargaIn(**{**KELUARGA_5, 'meals_per_day': n}))
-        assert [w['andil'] for w in hasil['waktu_makan']] == pola
+        slots = recommender.core.default_meal_slots(n)
+        harapan = recommender.core.alokasi_sesi(
+            slots, recommender.core.BOBOT_ENERGI_SESI)
+        assert [w['slot'] for w in hasil['waktu_makan']] == list(harapan)
+        assert [w['andil'] for w in hasil['waktu_makan']] == pytest.approx(
+            [harapan[s] for s in harapan], abs=0.001)
+        assert sum(w['andil'] for w in hasil['waktu_makan']) == pytest.approx(
+            1.0, abs=0.002)
+        for w in hasil['waktu_makan']:
+            if w['slot'] in ('selingan_pagi', 'selingan_sore'):
+                assert w['andil'] <= 0.15 + 0.001
 
 
 def test_selingan_hanya_menu_berlabel(db):

@@ -25,7 +25,7 @@ from sqlalchemy.engine import make_url  # noqa: E402
 
 from app.core.config import settings  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
-from app.db.seed_catalog import seed_catalog, seed_reference  # noqa: E402
+from app.db.seed_reference import seed_reference  # noqa: E402
 from app.db.session import Base, SessionLocal, build_connect_args, engine  # noqa: E402
 from app.models.beneficiary_group import BeneficiaryGroup, BeneficiaryLevel  # noqa: E402
 from app.models.budget_policy import BudgetPolicy  # noqa: E402
@@ -303,13 +303,6 @@ def main() -> None:
     catalog_db = SessionLocal()
     try:
         seed_reference(catalog_db)
-        if settings.seed_content:
-            seed_catalog(catalog_db)
-        else:
-            print(
-                "[seed] SEED_CONTENT nonaktif — data katalog/konten dilewati. "
-                "Isi manual lewat panel admin (atau jalankan reset/isi ulang)."
-            )
     finally:
         catalog_db.close()
 

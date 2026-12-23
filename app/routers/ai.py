@@ -33,6 +33,7 @@ from app.schemas.ai import (
     AiHealthResponse,
 )
 from app.services import llm
+from app.services.engine_data import bangun_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,18 @@ def ai_explain_by_id(
     )
     nama_bahan = [ri.name for ri in komposisi if ri.name]
     gizi = db.query(RecipeNutrition).filter(RecipeNutrition.recipe_id == recipe.id).first()
+    gizi_meta = None
+    sumber_meta = None
+    # Metadata kualitas diambil dari snapshot yang sama dengan mesin; dibungkus
+    # agar db uji ringkas tanpa API snapshot tetap berjalan.
+    if hasattr(db, 'scalars'):
+        try:
+            snapshot = bangun_snapshot(db)
+            menu_meta = (snapshot.get('menu') or {}).get(str(recipe.id)) or {}
+            gizi_meta = menu_meta.get('gizi_meta')
+            sumber_meta = menu_meta.get('sumber_meta')
+        except Exception:  # noqa: BLE001 - metadata tambahan tidak boleh gagalkan AI
+            logger.warning("Gagal menyusun metadata kualitas untuk LLM", exc_info=True)
 
     context = llm.MenuContext(
         recipe_name=recipe.name,
@@ -155,6 +168,8 @@ def ai_explain_by_id(
         estimated_cost=float(recipe.estimated_cost) if recipe.estimated_cost else None,
         budget=payload.budget,
         audience=(payload.audience or "").strip() or None,
+        gizi_meta=gizi_meta,
+        sumber_meta=sumber_meta,
     )
     hasil = llm.generate_explanation(context)
 
@@ -187,6 +202,8 @@ def explain_menu(
         estimated_cost=payload.estimated_cost,
         budget=payload.budget,
         audience=payload.audience,
+        gizi_meta=payload.gizi_meta,
+        sumber_meta=payload.sumber_meta,
     )
     result = llm.generate_explanation(context)
 
@@ -223,6 +240,8 @@ def ai_explain_plan(
         n_waktu_makan=payload.n_waktu_makan,
         kelompok=payload.kelompok,
         jumlah_siswa=payload.jumlah_penerima,
+        kualitas_gizi=payload.kualitas_gizi or payload.gizi_meta,
+        sumber_meta=payload.sumber_meta,
     )
     hasil = llm.generate_plan_explanation(context)
     return AiExplainResponse(

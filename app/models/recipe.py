@@ -82,6 +82,23 @@ class Recipe(Base):
     meal_kind: Mapped[str] = mapped_column(
         String(12), nullable=False, server_default="komponen"
     )
+    # --- Berat & pengolahan (Dataset V2). NULL = belum diukur, bukan nol. ---
+    # Jangan menyamakan berat bahan mentah dengan berat hasil masak.
+    net_weight_g: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    cooked_weight_g: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    portion_weight_g: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    cooking_method: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    source_recipe: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    dataset_version: Mapped[str] = mapped_column(String(16), nullable=False, server_default="LEGACY")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    status_kualitas_resep_final: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    eligibility_resep: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    basis_porsi_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    yield_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    direct_serving_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    source_recipe_final: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    catatan_final: Mapped[str | None] = mapped_column(Text, nullable=True)
     price_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
@@ -115,13 +132,12 @@ class RecipeNutrition(Base):
     recipe_id: Mapped[int] = mapped_column(
         ForeignKey("recipes.id", ondelete="CASCADE"), primary_key=True
     )
-    calories: Mapped[float] = mapped_column(Numeric(8, 1), nullable=False, server_default="0")
-    protein: Mapped[float] = mapped_column(Numeric(8, 1), nullable=False, server_default="0")
-    carbohydrates: Mapped[float] = mapped_column(
-        Numeric(8, 1), nullable=False, server_default="0"
-    )
-    fat: Mapped[float] = mapped_column(Numeric(8, 1), nullable=False, server_default="0")
-    fiber: Mapped[float] = mapped_column(Numeric(8, 1), nullable=False, server_default="0")
+    # NULL = gizi menu tidak dapat dihitung (bahan tanpa data), bukan nol.
+    calories: Mapped[float | None] = mapped_column(Numeric(8, 1), nullable=True)
+    protein: Mapped[float | None] = mapped_column(Numeric(8, 1), nullable=True)
+    carbohydrates: Mapped[float | None] = mapped_column(Numeric(8, 1), nullable=True)
+    fat: Mapped[float | None] = mapped_column(Numeric(8, 1), nullable=True)
+    fiber: Mapped[float | None] = mapped_column(Numeric(8, 1), nullable=True)
 
     recipe: Mapped["Recipe"] = relationship(back_populates="nutrition")
 
@@ -148,6 +164,17 @@ class RecipeIngredient(Base):
     )
     is_pantry: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     note: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # --- Berat & satuan asli (Dataset V2) ---
+    # `quantity` adalah takaran yang dipakai; berat net/gross dicatat terpisah
+    # supaya BDD tidak dihitung dua kali dan ml tidak diam-diam jadi gram.
+    weight_gross_g: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    weight_net_g: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    original_unit: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    cooking_method: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    sumber_metode: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status_nutrisi_bahan: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    dataset_version: Mapped[str] = mapped_column(String(16), nullable=False, server_default="LEGACY")
 
     recipe: Mapped["Recipe"] = relationship(back_populates="ingredients")
     ingredient: Mapped["Ingredient | None"] = relationship()

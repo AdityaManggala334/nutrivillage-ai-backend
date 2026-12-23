@@ -13,7 +13,7 @@ import ssl
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -65,6 +65,14 @@ def create_db_engine() -> Engine:
 
 
 engine = create_db_engine()
+
+# SQLite tidak menegakkan foreign key secara default per koneksi.
+if settings.database_url.startswith("sqlite"):
+    @event.listens_for(engine, "connect")
+    def _aktifkan_foreign_keys(dbapi_connection, _):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 SessionLocal = sessionmaker(
     bind=engine,

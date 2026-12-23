@@ -24,16 +24,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.catalog import (
-    Ingredient, LocalAvailability, NutritionFact, Region, SeasonalAvailability,
+    Ingredient, IngredientAllergen, LocalAvailability, NutritionFact, Region,
+    SeasonalAvailability,
 )
 from app.models.enums import (
-    IngredientCategory, LocalLevel, MbgSlot, PriceSourceType, PriceStatus,
-    RecipeCategory, SeasonalStatus,
+    AllergenStatus, IngredientCategory, LocalLevel, MbgSlot, PriceSourceType,
+    PriceStatus, RecipeCategory, SeasonalStatus,
 )
 from app.models.price import Price, PriceHistory
 from app.models.recipe import Recipe, RecipeIngredient
 from app.models.planning import SystemConfig
 from app.models.standard import AnthropometryStandard, NutritionStandard
+from app.services import nutrition_status as ns
 
 # Kolom gizi yang disimpan sebagai kolom nyata (dibaca mesin). Sisanya masuk
 # NutritionFact.details supaya data TKPI tidak hilang tanpa menambah 20 kolom.
@@ -79,6 +81,13 @@ STATUS_HARGA_KE_LOKAL = {
     'lokal_madiun': LocalLevel.ABUNDANT, 'survei_lapangan_madiun': LocalLevel.ABUNDANT,
     'jatim': LocalLevel.AVAILABLE, 'survei_lapangan_jatim': LocalLevel.AVAILABLE,
     'retail_regional': LocalLevel.LIMITED, 'survei_lapangan': LocalLevel.AVAILABLE,
+}
+#: Kualitas data di balik level ketersediaan. Proxy provinsi/regional = estimasi,
+#: bukan bukti ketersediaan di Kabupaten Madiun.
+KUALITAS_LOKAL = {
+    'lokal_madiun': 'unverified', 'survei_lapangan_madiun': 'unverified',
+    'jatim': 'estimated', 'survei_lapangan_jatim': 'estimated',
+    'retail_regional': 'estimated', 'survei_lapangan': 'unverified',
 }
 PROVINSI_BAKU = 'Jawa Timur'
 
@@ -133,6 +142,56 @@ def _baris(teks):
 
 def _pisah(teks):
     return [t.strip().lower() for t in str(teks or '').split(';') if t.strip()]
+
+
+def _teks(x):
+    s = str(x).strip() if x is not None else ''
+    return s or None
+
+
+def _sama(a, b):
+    if a is None or b is None:
+        return a is None and b is None
+    return float(a) == float(b)
+
+
+def _status_tetap(lama, berubah, dasar='unverified'):
+    """Pertahankan status lama bila nilai tidak berubah dan sumber tidak diganti."""
+    if not berubah and lama in ns.STATUS:
+        return lama
+    return dasar
+
+
+def _ref_gizi(g):
+    """Referensi baris sumber (asal_data + gizi_id), bukan klaim verifikasi."""
+    gid = _teks(g.get('gizi_id'))
+    if not gid:
+        return None
+    asal = _teks(g.get('asal_data'))
+    ref = f'{asal}:{gid}' if asal else gid
+    return ref if len(ref) >= 3 and re.search(r'[0-9_/:\-]', ref) else None
+
+
+def _susun_value_status(value_lama, nilai_lama, nilai_baru, *, data_status=None,
+                        source=None, ref=None, identitas_berubah=False):
+    """Gabungkan status per nutrien: nilai/identitas sama -> metadata lama
+    dipertahankan; nilai atau identitas berubah -> status efektif tanpa bukti."""
+    value_lama = value_lama if isinstance(value_lama, dict) else {}
+    usulan = {}
+    for k in ns.NUTRIEN:
+        entri_lama = value_lama.get(k)
+        sama = (not identitas_berubah and nilai_lama is not None
+                and _sama(nilai_lama.get(k), nilai_baru.get(k)))
+        if sama and isinstance(entri_lama, dict):
+            usulan[k] = entri_lama
+        else:
+            status = ns.status_efektif(k, nilai_baru, None)
+            entri = {'status': status}
+            if status == 'unverified' and ref:
+                entri['source_ref'] = ref
+            usulan[k] = entri
+    return ns.validasi_value_status(usulan, nilai_baru,
+                                     data_status=data_status, source=source)
 
 
 #: Berkas yang dikenali mesin. 08/09/11 hanya dipakai notebook, jadi diabaikan.
@@ -232,12 +291,49 @@ def _registry_bahan(gizi_rows, resep_rows, harga_rows) -> dict:
     return keluaran
 
 
-def _siapkan_bahan(db: Session, registry, alergen_rows, hasil: HasilImpor):
+def _siapkan_alergen(db: Session, ins: Ingredient, tokens: list[str],
+                     turunkan: bool = False) -> None:
+    """Sinkronkan alergen sumber tanpa menghapus baris yang bukan dari importer."""
+    for token in tokens:
+        token = token[:40]
+        if not token:
+            continue
+        row = db.scalar(select(IngredientAllergen).where(
+            IngredientAllergen.ingredient_id == ins.id,
+            IngredientAllergen.token == token))
+        if row is None:
+            db.add(IngredientAllergen(
+                ingredient_id=ins.id, token=token,
+                status=AllergenStatus.KANDIDAT.value,
+                source='07_alergen_bahan', data_status='unverified'))
+        else:
+            if turunkan:
+                if row.status == AllergenStatus.TERVERIFIKASI.value:
+                    row.status = AllergenStatus.KANDIDAT.value
+                row.data_status = 'unverified'
+            if not row.source:
+                row.source = '07_alergen_bahan'
+            if not row.data_status:
+                row.data_status = 'unverified'
+    for row in list(db.scalars(select(IngredientAllergen).where(
+            IngredientAllergen.ingredient_id == ins.id))):
+        if row.source == '07_alergen_bahan' and row.token not in tokens:
+            db.delete(row)
+
+
+def _siapkan_bahan(db: Session, registry, alergen_rows, hasil: HasilImpor,
+                   gizi_rows=None):
     """Upsert Ingredient + NutritionFact dari registry bahan terpakai."""
     alergen_oleh_nama = {}
     for r in alergen_rows:
         alergen_oleh_nama[_normal(r.get('nama_bahan'))] = [
             a for a in _pisah(r.get('alergen')) if a]
+
+    nomor_gizi = {}
+    for i, r in enumerate(gizi_rows or [], start=2):
+        gid = (r.get('gizi_id') or '').strip()
+        if gid and gid not in nomor_gizi:
+            nomor_gizi[gid] = i
 
     ada = {i.code: i for i in db.scalars(select(Ingredient)) if i.code}
     for kode, entri in sorted(registry.items()):
@@ -249,34 +345,109 @@ def _siapkan_bahan(db: Session, registry, alergen_rows, hasil: HasilImpor):
             continue
         g = entri.get('gizi') or {}
         kategori = (g.get('kategori_bahan') or '').strip()
+        nama_baru = nama[:100]
         ins = ada.get(kode)
+        lama_ins = ins
         if ins is None:
-            ins = Ingredient(code=kode, name=nama[:100],
+            ins = Ingredient(code=kode, name=nama_baru,
                              category=KATEGORI_KE_BAHAN.get(
                                  kategori, IngredientCategory.LAINNYA),
                              unit='kg')
+            berubah_ins = True
             db.add(ins)
             hasil.dibuat['bahan'] = hasil.dibuat.get('bahan', 0) + 1
         else:
-            ins.name = nama[:100]
+            berubah_ins = ins.name != nama_baru
+            ins.name = nama_baru
             hasil.diperbarui['bahan'] = hasil.diperbarui.get('bahan', 0) + 1
-        ins.mbg_slot = KATEGORI_KE_SLOT.get(kategori)
-        ins.allergens = alergen_oleh_nama.get(_normal(nama), [])
-        db.flush()
+        if kategori:
+            ins.mbg_slot = KATEGORI_KE_SLOT.get(kategori)
 
-        nz = db.scalar(select(NutritionFact).where(NutritionFact.ingredient_id == ins.id))
+        daftar_alergen = alergen_oleh_nama.get(_normal(nama))
+        if daftar_alergen:
+            ins.allergens = daftar_alergen
+
+        sumber_data = _teks(g.get('asal_data'))
+        if lama_ins is None:
+            berubah_sumber = False
+            ins.data_status = 'unverified'
+            ins.source_data = sumber_data[:200] if sumber_data else None
+        else:
+            berubah_sumber = bool(
+                sumber_data and (ins.source_data or '') != sumber_data[:200])
+            if sumber_data:
+                ins.source_data = sumber_data[:200]
+            ins.data_status = _status_tetap(
+                ins.data_status, berubah_ins or berubah_sumber, 'unverified')
+        db.flush()
+        if daftar_alergen:
+            _siapkan_alergen(db, ins, daftar_alergen,
+                              turunkan=berubah_ins or berubah_sumber)
+
+        nz = db.scalar(select(NutritionFact).where(
+            NutritionFact.ingredient_id == ins.id))
         baru = nz is None
         nz = nz or NutritionFact(ingredient_id=ins.id)
+        detail_lama = {} if baru else dict(nz.details or {})
+        nilai_lama = (None if baru else
+                      {k: getattr(nz, k) for k in ns.NUTRIEN})
         for sumber, tujuan in KOLOH_MESIN.items():
-            baku = 100.0 if sumber == 'bdd_percent' else 0.0
-            setattr(nz, tujuan, _angka(g.get(sumber), baku) or baku)
+            if sumber == 'bdd_percent':
+                # shortcut: bdd_percent NOT NULL DEFAULT 100 memaksa sel kosong
+                # jadi 100; upgrade saat skema/BDD dibuka terpisah.
+                bdd = _angka(g.get(sumber))
+                setattr(nz, tujuan, 100.0 if bdd is None else bdd)
+            else:
+                # Sel kosong berarti tidak tersedia -> NULL, bukan 0.
+                setattr(nz, tujuan, _angka(g.get(sumber)))
         for sumber, tujuan in GIZI_LAIN.items():
-            setattr(nz, tujuan, _angka(g.get(sumber), 0.0))
+            setattr(nz, tujuan, _angka(g.get(sumber)))
         nz.details = {k: v for k, v in g.items()
-                      if k not in ('gizi_id', 'nama_bahan', 'nama_normal',
+                      if k not in ('nama_bahan', 'nama_normal',
                                    'kategori_bahan', 'asal_data', 'bahan_id',
                                    'vitamin_a_rae_mcg') and str(v).strip()}
-        nz.source = (g.get('asal_data') or 'TKPI Kemenkes RI')[:100]
+        nilai_baru = {k: getattr(nz, k) for k in ns.NUTRIEN}
+        sumber_baru = _teks(g.get('asal_data'))
+        sumber_lama_nz = None if baru else nz.source
+        if sumber_baru:
+            nz.source = sumber_baru[:100]
+        elif baru:
+            nz.source = 'TKPI Kemenkes RI'
+        berubah_gizi = baru or any(
+            not _sama(nilai_lama.get(k), nilai_baru.get(k))
+            for k in ns.NUTRIEN)
+        berubah_sumber_nz = bool(
+            not baru and sumber_baru
+            and (sumber_lama_nz or '') != sumber_baru[:100])
+        gid_baru = (g.get('gizi_id') or '').strip()
+        gid_lama = str(detail_lama.get('gizi_id') or '').strip()
+        if not gid_lama and isinstance(nz.value_status, dict):
+            for entri_nilai in nz.value_status.values():
+                if not isinstance(entri_nilai, dict):
+                    continue
+                ref_lama = str(entri_nilai.get('source_ref') or '')
+                if ':' in ref_lama:
+                    gid_lama = ref_lama.rsplit(':', 1)[1]
+                    break
+        identitas_gizi_berubah = bool(
+            not baru and (gid_lama or gid_baru) and gid_lama != gid_baru)
+        try:
+            nz.value_status = _susun_value_status(
+                None if baru else nz.value_status, nilai_lama, nilai_baru,
+                data_status=nz.data_status, source=nz.source,
+                ref=_ref_gizi(g),
+                identitas_berubah=identitas_gizi_berubah)
+        except ns.DataTidakValid as exc:
+            baris = nomor_gizi.get(gid_baru, 0)
+            raise DatasetTidakValid(
+                f'02_bahan_gizi baris {baris} kolom value_status '
+                f'({kode}): {exc}') from exc
+        nz.data_status = _status_tetap(
+            None if baru else nz.data_status,
+            berubah_gizi or berubah_sumber_nz or identitas_gizi_berubah,
+            'unverified')
+        if berubah_gizi or identitas_gizi_berubah:
+            nz.estimation_method = None
         db.add(nz)
         if baru:
             hasil.dibuat['gizi'] = hasil.dibuat.get('gizi', 0) + 1
@@ -349,6 +520,15 @@ def _gabung_bahan_ganda(db, bahan, hasil):
                 db.delete(a)
             else:
                 a.ingredient_id = tujuan.id
+        for al in list(db.scalars(select(IngredientAllergen).where(
+                IngredientAllergen.ingredient_id == lama.id))):
+            ada = db.scalar(select(IngredientAllergen).where(
+                IngredientAllergen.ingredient_id == tujuan.id,
+                IngredientAllergen.token == al.token))
+            if ada is not None:
+                db.delete(al)
+            else:
+                al.ingredient_id = tujuan.id
         nz = db.scalar(select(NutritionFact).where(
             NutritionFact.ingredient_id == lama.id))
         if nz is not None:
@@ -380,7 +560,9 @@ def _hapus_menu_ganda(db, menu_rows, hasil):
 
 def _siapkan_harga(db, harga_rows, bahan, region, hasil):
     existing = {}
-    for p in db.scalars(select(Price).where(Price.region_id == region.id)):
+    for p in db.scalars(
+            select(Price).where(Price.region_id == region.id)
+            .order_by(Price.recorded_date, Price.id)):
         existing[p.ingredient_id] = p
     for i, r in enumerate(harga_rows, start=2):
         ins = bahan.get((r.get('bahan_id') or '').strip())
@@ -400,13 +582,18 @@ def _siapkan_harga(db, harga_rows, bahan, region, hasil):
         sama = (lama is not None and float(lama.price) == harga)
         if sama:
             continue
+        sumber = _teks(r.get('sumber'))
+        verifikasi = (r.get('status_verifikasi') or '').strip().lower()
+        kualitas = ('verified'
+                    if verifikasi == 'terverifikasi' and sumber
+                    else 'unverified')
         db.add(Price(ingredient_id=ins.id, region_id=region.id, price=harga,
                      unit=(r.get('satuan') or 'kg')[:20],
                      recorded_date=_tanggal(r.get('tanggal_data')),
                      source_type=PriceSourceType.MANUAL,
-                     source=(r.get('sumber') or r.get('status_verifikasi')
-                             or 'impor dataset')[:150],
-                     status=PriceStatus.APPROVED))
+                     source=(sumber or 'impor dataset')[:150],
+                     status=PriceStatus.APPROVED,
+                     data_status=kualitas))
         key = 'harga'
         if lama:
             hasil.diperbarui[key] = hasil.diperbarui.get(key, 0) + 1
@@ -428,7 +615,13 @@ def _siapkan_menu(db, menu_rows, gizi_rows, resep_rows, bahan, hasil):
             continue
         resep = db.scalar(select(Recipe).where(Recipe.code == kode))
         baru = resep is None
-        resep = resep or Recipe(code=kode)
+        if baru:
+            resep = Recipe(code=kode)
+            lama_resep = None
+        else:
+            lama_resep = (resep.name, resep.category, resep.meal_kind,
+                          resep.servings, resep.source_recipe,
+                          resep.portion_weight_g)
         resep.name = nama[:100]
         resep.category = KATEGORI_MENU_KE_RESEP.get(r.get('kategori'),
                                                     RecipeCategory.MAKANAN_UTAMA)
@@ -436,6 +629,25 @@ def _siapkan_menu(db, menu_rows, gizi_rows, resep_rows, bahan, hasil):
         resep.servings = 4 if resep.meal_kind == 'hidangan' else 1
         resep.description = (r.get('deskripsi') or '')[:2000] or None
         resep.is_local = bool(resep.meal_kind == 'komponen') or True
+        sumber_resep = _teks(r.get('sumber_resep'))
+        if sumber_resep:
+            resep.source_recipe = sumber_resep[:200]
+        porsi = _angka(r.get('porsi_gram'))
+        if porsi is None:
+            porsi = _angka(r.get('gram_edible_porsi'))
+        if porsi is not None and porsi > 0:
+            resep.portion_weight_g = porsi
+        berubah_resep = baru or any((
+            resep.name != lama_resep[0],
+            resep.category != lama_resep[1],
+            resep.meal_kind != lama_resep[2],
+            resep.servings != lama_resep[3],
+            bool(sumber_resep
+                 and (lama_resep[4] or '') != sumber_resep[:200]),
+            not _sama(lama_resep[5], resep.portion_weight_g),
+        ))
+        resep.data_status = _status_tetap(
+            None if baru else resep.data_status, berubah_resep, 'unverified')
         db.add(resep)
         if baru:
             hasil.dibuat['menu'] = hasil.dibuat.get('menu', 0) + 1
@@ -451,16 +663,37 @@ def _siapkan_menu(db, menu_rows, gizi_rows, resep_rows, bahan, hasil):
                                     'kolom': 'bahan_id/jumlah_g',
                                     'pesan': f"{kode}: baris {j + 1} tidak lengkap"})
                 continue
+            satuan_asal = _teks(x.get('satuan'))
+            nama_baris = (x.get('nama_bahan') or ins.name)[:100]
             lama = db.scalar(select(RecipeIngredient).where(
                 RecipeIngredient.recipe_id == resep.id,
                 RecipeIngredient.ingredient_id == ins.id))
-            if lama is None:
-                db.add(RecipeIngredient(recipe_id=resep.id, ingredient_id=ins.id,
-                                        name=(x.get('nama_bahan') or ins.name)[:100],
-                                        quantity=gram, unit='g'))
+            if satuan_asal:
+                satuan = satuan_asal[:20]
+            elif lama is not None:
+                # Kolom satuan kosong saat impor ulang tidak boleh mengubah ml -> g.
+                satuan = lama.unit
             else:
+                satuan = 'g'
+            if lama is None:
+                db.add(RecipeIngredient(
+                    recipe_id=resep.id, ingredient_id=ins.id, name=nama_baris,
+                    quantity=gram, unit=satuan,
+                    original_unit=satuan_asal[:20] if satuan_asal else None,
+                    data_status='unverified'))
+            else:
+                berubah_ri = (
+                    not _sama(lama.quantity, gram)
+                    or lama.unit != satuan
+                    or lama.name != nama_baris
+                    or (satuan_asal and lama.original_unit != satuan_asal[:20]))
                 lama.quantity = gram
-                lama.name = (x.get('nama_bahan') or ins.name)[:100]
+                lama.unit = satuan
+                lama.name = nama_baris
+                if satuan_asal:
+                    lama.original_unit = satuan_asal[:20]
+                lama.data_status = _status_tetap(
+                    lama.data_status, berubah_ri, 'unverified')
 
 
 
@@ -472,16 +705,43 @@ def _siapkan_musim(db, musim_rows, bahan, hasil):
             continue
         bulan = [int(x) for x in str(r.get('bulan_musim') or '').split(';')
                  if x.strip().isdigit()]
+        sumber = _teks(r.get('sumber'))
         ada = {s.month: s for s in db.scalars(
             select(SeasonalAvailability).where(SeasonalAvailability.ingredient_id == ins.id))}
         for m in range(1, 13):
-            status = (SeasonalStatus.IN_SEASON if m in bulan
+            masuk = m in bulan
+            status = (SeasonalStatus.IN_SEASON if masuk
                       else SeasonalStatus.OFF_SEASON)
+            # Bulan di luar daftar panen adalah turunan, bukan observasi langsung.
+            kualitas = 'unverified' if masuk else 'estimated'
             if m in ada:
-                if ada[m].status != status:
-                    ada[m].status = status
+                row = ada[m]
+                berubah = row.status != status
+                if masuk:
+                    teks_sumber = sumber
+                elif sumber:
+                    teks_sumber = f"{sumber} (komplemen bulan_musim)"[:150]
+                else:
+                    teks_sumber = None
+                berubah_sumber = bool(
+                    teks_sumber and row.source
+                    and row.source != teks_sumber[:150])
+                if berubah:
+                    row.status = status
+                if teks_sumber:
+                    row.source = teks_sumber[:150]
+                row.data_status = _status_tetap(
+                    row.data_status, berubah or berubah_sumber, kualitas)
                 continue
-            db.add(SeasonalAvailability(ingredient_id=ins.id, month=m, status=status))
+            if masuk:
+                teks_sumber = sumber
+            else:
+                teks_sumber = (
+                    f"{sumber or 'dataset musim'} (komplemen bulan_musim)")
+            db.add(SeasonalAvailability(
+                ingredient_id=ins.id, month=m, status=status,
+                source=teks_sumber[:150] if teks_sumber else None,
+                data_status=kualitas))
             hasil.dibuat['musim'] = hasil.dibuat.get('musim', 0) + 1
 
 
@@ -492,23 +752,32 @@ def _siapkan_lokal(db, harga_rows, bahan, region, hasil):
             continue
         catatan = str(r.get('catatan') or '')
         status = ''
+        kualitas = 'unverified'
         for kunci, level in STATUS_HARGA_KE_LOKAL.items():
             if kunci in (str(r.get('wilayah') or '') + catatan).lower():
                 status = level
+                kualitas = KUALITAS_LOKAL.get(kunci, 'unverified')
                 break
-        if status is None or not status:
+        if not status:
             continue
+        sumber = _teks(r.get('sumber'))
         lama = db.scalar(select(LocalAvailability).where(
             LocalAvailability.ingredient_id == ins.id,
             LocalAvailability.region_id == region.id))
         if lama is None:
-            db.add(LocalAvailability(ingredient_id=ins.id, region_id=region.id,
-                                     level=status, source=(r.get('sumber') or '')[:150]))
+            db.add(LocalAvailability(
+                ingredient_id=ins.id, region_id=region.id, level=status,
+                source=sumber[:150] if sumber else None, data_status=kualitas))
             hasil.dibuat['lokal'] = hasil.dibuat.get('lokal', 0) + 1
-            lama = db.scalar(select(LocalAvailability).where(
-                LocalAvailability.ingredient_id == ins.id))
-        if lama is not None:
+        else:
+            berubah = lama.level != status
+            berubah_sumber = bool(
+                sumber and lama.source and lama.source != sumber[:150])
             lama.level = status
+            if sumber:
+                lama.source = sumber[:150]
+            lama.data_status = _status_tetap(
+                lama.data_status, berubah or berubah_sumber, kualitas)
         ins.is_local = status != LocalLevel.LIMITED
 
 
@@ -604,32 +873,40 @@ def impor_teks(db: Session, isi: dict[str, str], region_nama: str = 'Kabupaten M
             hasil.error.append({'berkas': logis, 'baris': 0, 'kolom': '-',
                                 'pesan': 'berkas kosong'})
 
-    region = _region(db, region_nama or 'Kabupaten Madiun')
-    gizi_rows = _baris(isi.get('02_bahan_gizi', ''))
-    harga_rows = _baris(isi.get('04_harga_pangan', ''))
-    resep_rows = _baris(isi.get('03_resep_komponen', ''))
-    registry = _registry_bahan(gizi_rows, resep_rows, harga_rows)
-    bahan = _siapkan_bahan(db, registry, _baris(isi.get('07_alergen_bahan', '')), hasil)
-    _gabung_bahan_ganda(db, bahan, hasil)
-    menu_rows = _baris(isi.get('01_menu_komponen', ''))
-    _siapkan_menu(db, menu_rows, gizi_rows, resep_rows, bahan, hasil)
-    _hapus_menu_ganda(db, menu_rows, hasil)
-    _siapkan_harga(db, harga_rows, bahan, region, hasil)
-    baris_berharga = _isi_harga_bahan(db)
-    _siapkan_musim(db, _baris(isi.get('06_musim_pangan', '')), bahan, hasil)
-    _siapkan_lokal(db, harga_rows, bahan, region, hasil)
-    _siapkan_bobot(db)
-    _siapkan_akg(db, _baris(isi.get('05_akg', '')), hasil)
-    _siapkan_anthro(db, _baris(isi.get('10_antropometri_zscore', '')), hasil)
+    try:
+        region = _region(db, region_nama or 'Kabupaten Madiun')
+        gizi_rows = _baris(isi.get('02_bahan_gizi', ''))
+        harga_rows = _baris(isi.get('04_harga_pangan', ''))
+        resep_rows = _baris(isi.get('03_resep_komponen', ''))
+        registry = _registry_bahan(gizi_rows, resep_rows, harga_rows)
+        bahan = _siapkan_bahan(
+            db, registry, _baris(isi.get('07_alergen_bahan', '')), hasil,
+            gizi_rows=gizi_rows)
+        _gabung_bahan_ganda(db, bahan, hasil)
+        menu_rows = _baris(isi.get('01_menu_komponen', ''))
+        _siapkan_menu(db, menu_rows, gizi_rows, resep_rows, bahan, hasil)
+        _hapus_menu_ganda(db, menu_rows, hasil)
+        _siapkan_harga(db, harga_rows, bahan, region, hasil)
+        db.flush()
+        baris_berharga = _isi_harga_bahan(db)
+        _siapkan_musim(db, _baris(isi.get('06_musim_pangan', '')), bahan, hasil)
+        _siapkan_lokal(db, harga_rows, bahan, region, hasil)
+        _siapkan_bobot(db)
+        _siapkan_akg(db, _baris(isi.get('05_akg', '')), hasil)
+        _siapkan_anthro(db, _baris(isi.get('10_antropometri_zscore', '')), hasil)
 
-    db.flush()
-    laporan = hasil.ringkas()
-    if dry_run:
+        db.flush()
+        laporan = hasil.ringkas()
+        if dry_run:
+            db.rollback()
+            laporan['dry_run'] = True
+            laporan['catatan'] = 'pratinjau: tidak ada yang ditulis'
+        else:
+            db.commit()
+    except Exception:
         db.rollback()
-        laporan['dry_run'] = True
-        laporan['catatan'] = 'pratinjau: tidak ada yang ditulis'
-    else:
-        db.commit()
+        raise
+    if not dry_run:
         # Gizi menu adalah turunan bahan; tanpa ini halaman menu menampilkan
         # angka lama (atau kosong) walau mesin sudah memakai angka baru.
         from app.services.engine_data import hitung_gizi_semua_menu
@@ -645,11 +922,11 @@ def impor_teks(db: Session, isi: dict[str, str], region_nama: str = 'Kabupaten M
 def _isi_harga_bahan(db) -> int:
     """Isi `recipe_ingredients.estimated_price` dari harga pasar yang disetujui.
 
-    Impor dataset hanya menulis gram bahan, tanpa harga. Tanpa kolom ini,
+    Impor dataset hanya menulis takaran bahan, tanpa harga. Tanpa kolom ini,
     daftar belanja yang dihitung di browser (alur SPPG) selalu Rp 0 walau
     backend bisa menaksir lewat harga per kg. Rumusnya sama dengan
-    `_aggregate`: gram/1000 × harga per kg. Baris yang sudah berharga tidak
-    disentuh.
+    `_aggregate`: g/ml ÷ 1000 × harga per kg/liter. Baris yang sudah berharga
+    tidak disentuh.
     """
     per_kg: dict[int, float] = {}
     for p in db.scalars(
@@ -663,7 +940,7 @@ def _isi_harga_bahan(db) -> int:
     for ri in db.scalars(select(RecipeIngredient)):
         if not ri.ingredient_id or float(ri.estimated_price or 0) > 0:
             continue
-        if ri.unit != 'g':
+        if ri.unit not in ('g', 'ml'):
             continue
         harga_kg = per_kg.get(ri.ingredient_id)
         if not harga_kg:

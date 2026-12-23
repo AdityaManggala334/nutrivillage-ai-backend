@@ -1,12 +1,19 @@
 """Entry point FastAPI NutriVillage AI — FR-01 (Auth) + profil petugas SPPG MBG."""
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.session import Base, engine
+from app.db.session import Base, engine, get_db
+from app.services.siskaperbapo import scheduler_loop
 
 # Impor model agar seluruh tabel terdaftar pada Base.metadata.
 from app.models import SppgOfficer, User  # noqa: F401
@@ -19,6 +26,7 @@ from app.routers import (
     impor,
     lapangan,
     market,
+    market_prices,
     master,
     planning,
     profile,
@@ -37,7 +45,16 @@ async def lifespan(_: FastAPI):
     # Tabel dibuat otomatis bila belum ada (idempoten). Database dibuat oleh
     # scripts/init_db.py karena CREATE DATABASE tidak bisa via create_all.
     Base.metadata.create_all(bind=engine)
-    yield
+    scheduler_task: asyncio.Task | None = None
+    if settings.scraper_enabled:
+        scheduler_task = asyncio.create_task(scheduler_loop())
+    try:
+        yield
+    finally:
+        if scheduler_task is not None:
+            scheduler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await scheduler_task
 
 
 app = FastAPI(
@@ -66,12 +83,31 @@ async def header_keamanan(request, call_next):
     respons.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     return respons
 
+_SENSITIVE_VALIDATION_FIELDS = {
+    "password", "current_password", "new_password", "confirm_password",
+    "refresh_token", "token", "api_key", "secret",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def validasi_aman(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """Kembalikan 422 tanpa menggemakan nilai field sensitif (password/token)."""
+    errors = []
+    for error in exc.errors():
+        item = dict(error)
+        loc = [str(part).lower() for part in item.get("loc", ())]
+        if any(part in _SENSITIVE_VALIDATION_FIELDS for part in loc):
+            item.pop("input", None)
+        errors.append(item)
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 app.include_router(auth.router, prefix=settings.api_prefix)
@@ -81,6 +117,7 @@ app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(schools.router, prefix=settings.api_prefix)
 app.include_router(master.router, prefix=settings.api_prefix)
 app.include_router(market.router, prefix=settings.api_prefix)
+app.include_router(market_prices.router, prefix=settings.api_prefix)
 app.include_router(content.router, prefix=settings.api_prefix)
 app.include_router(profile.router, prefix=settings.api_prefix)
 app.include_router(recipes.router, prefix=settings.api_prefix)
@@ -100,3 +137,15 @@ def health() -> dict[str, str]:
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 def root() -> dict[str, str]:
     return {"status": "ok", "service": settings.app_name, "health": "/health"}
+
+
+@app.get("/ready", tags=["meta"])
+def ready(db: Session = Depends(get_db)) -> dict[str, str]:
+    """Readiness check: pastikan database dapat dijangkau tanpa membocorkan detail."""
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001 - detail internal tidak dikirim ke klien
+        raise HTTPException(
+            status_code=503, detail="Database belum siap."
+        ) from exc
+    return {"status": "ready", "database": "ok"}
