@@ -308,7 +308,7 @@ class LocalProductionRecord(Base):
     commodity_name: Mapped[str] = mapped_column(String(120), nullable=False)
     # mapped / unmapped / ambiguous.
     mapping_status: Mapped[str] = mapped_column(
-        String(24), nullable=False, server_default="unmapped"
+        String(64), nullable=False, server_default="unmapped"
     )
     region_id: Mapped[int | None] = mapped_column(
         ForeignKey("regions.id", ondelete="SET NULL"), nullable=True
