@@ -117,7 +117,7 @@ class NutritionFactIn(BaseModel):
     fiber: float | None = Field(default=None, ge=0)
     # Bagian Dapat Dimakan (%). Mesin membagi gram bersih dengan angka ini untuk
     # mendapat berat yang harus dibeli; isi 0 dianggap 100.
-    bdd_percent: float = Field(default=100, gt=0, le=100)
+    bdd_percent: float | None = Field(default=100, gt=0, le=100)
     calcium_mg: float | None = Field(default=None, ge=0)
     iron_mg: float | None = Field(default=None, ge=0)
     vitamin_a_mcg: float | None = Field(default=None, ge=0)
