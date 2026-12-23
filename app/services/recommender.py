@@ -714,7 +714,8 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
             mode='komponen', preferences=(), sudah_dipakai=())
         baris = {'level': g.level, 'label': acuan['label'], 'siswa': g.student_count,
                  'anggaran_per_porsi': anggaran, 'target_kcal': round(tk, 1),
-                 'target_protein': round(tp, 2)}
+                 'target_protein': round(tp, 2),
+                 'minimum_dibutuhkan': catatan.get('minimum_dibutuhkan')}
         keluaran['total_siswa'] += g.student_count
         if status != 'ok':
             keluaran['peringatan'].append(
@@ -723,7 +724,8 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
                 f"/porsi pada anggaran {keluarga_rp(anggaran)})")
             baris |= {'paket': [], 'ringkas': None, 'biaya_batch': 0,
                       'anggaran_batch': round(anggaran * g.student_count),
-                      'status': status}
+                      'status': status,
+                      'minimum_dibutuhkan': catatan.get('minimum_dibutuhkan')}
             keluaran['kelompok'].append(baris)
             continue
         ringkas = _lengkapi_meta_ringkas(

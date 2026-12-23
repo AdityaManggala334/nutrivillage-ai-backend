@@ -12,7 +12,7 @@ from app.models.beneficiary_group import BeneficiaryLevel
 class BeneficiaryGroupBase(BaseModel):
     level: BeneficiaryLevel
     label: str | None = Field(default=None, max_length=100)
-    student_count: int = Field(ge=0, le=100_000)
+    student_count: int = Field(ge=1, le=100_000)
     budget_per_portion: float | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
@@ -29,7 +29,7 @@ class BeneficiaryGroupCreate(BeneficiaryGroupBase):
 class BeneficiaryGroupUpdate(BaseModel):
     level: BeneficiaryLevel | None = None
     label: str | None = Field(default=None, max_length=100)
-    student_count: int | None = Field(default=None, ge=0, le=100_000)
+    student_count: int | None = Field(default=None, ge=1, le=100_000)
     budget_per_portion: float | None = Field(default=None, ge=0)
 
 

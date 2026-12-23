@@ -537,6 +537,7 @@ class RencanaKelompok(BaseModel):
     ringkas: RingkasanPaket | None = None
     biaya_batch: float = 0
     anggaran_batch: float = 0
+    minimum_dibutuhkan: float | None = None
 
 
 class RencanaSppg(BaseModel):
