@@ -1,12 +1,15 @@
 """Impor data operasional: langkah memasak & harga warung approved."""
 from __future__ import annotations
 
+import asyncio
 import csv
+import io
 import sys
 from pathlib import Path
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
 
 import app.models  # noqa: F401
 from app.db.session import Base
@@ -74,3 +77,74 @@ def test_import_harga_warung_approved(tmp_path, monkeypatch):
         price = db.get(Price, scraped.price_id)
         assert price.status == PriceStatus.APPROVED
         assert float(price.price) == 13000
+
+
+def test_endpoint_impor_operasional(tmp_path):
+    from app.core.security import hash_password
+    from app.models.enums import PriceSourceType
+    from app.models.recipe import Recipe
+    from app.routers.impor import impor_operasional
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'operasional.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        admin = User(
+            name="Admin", email="admin@example.test", password_hash=hash_password("x"),
+            role=UserRole.ADMIN, is_active=True,
+        )
+        db.add_all([
+            admin,
+            Ingredient(
+                code="BP0001", name="Beras", category="Pokok", unit="kg",
+                is_active=True, dataset_version="FINAL_5B311",
+            ),
+            Recipe(code="UJI-1", name="Resep Uji", steps=[]),
+        ])
+        db.commit()
+        langkah = (
+            "kode_resep,langkah\n"
+            "UJI-1,Cuci bahan|Masak hingga matang\n"
+        )
+        warung = (
+            "tanggal,wilayah,nama_warung,komoditas,satuan,harga,kode_bahan,"
+            "source_url,catatan\n"
+            "2026-12-31,Kabupaten Madiun,Warung Uji,Beras,kg,13000,BP0001,,"
+            "Survei harga warung\n"
+        )
+
+        def upload(name: str, text: str) -> UploadFile:
+            return UploadFile(file=io.BytesIO(text.encode("utf-8")), filename=name)
+
+        async def panggil(terapkan: bool):
+            return await impor_operasional(
+                langkah_memasak=upload("langkah_memasak.csv", langkah),
+                harga_warung_approved=upload("harga_warung_approved.csv", warung),
+                terapkan=terapkan,
+                db=db,
+                admin=admin,
+            )
+
+        pratinjau = asyncio.run(panggil(False))
+        assert pratinjau["harga_warung_approved"]["rows_valid"] == 1
+        assert db.query(Recipe).filter_by(code="UJI-1").one().steps == []
+        assert db.query(ScrapedPrice).count() == 0
+
+        hasil = asyncio.run(panggil(True))
+        assert hasil["langkah_memasak"]["updated"] == 1
+        assert hasil["harga_warung_approved"]["approved"] == 1
+        db.expire_all()
+        assert db.query(Recipe).filter_by(code="UJI-1").one().steps == [
+            "Cuci bahan", "Masak hingga matang"
+        ]
+        scraped = db.query(ScrapedPrice).one()
+        assert scraped.source_type == "WARUNG_SURVEY"
+        assert scraped.status == PriceStatus.APPROVED
+        price = db.get(Price, scraped.price_id)
+        assert price.source_type == PriceSourceType.LAPANGAN
+        assert price.status == PriceStatus.APPROVED
+
+        ulang = asyncio.run(panggil(True))
+        assert ulang["harga_warung_approved"]["approved"] == 0
+        assert ulang["harga_warung_approved"]["approved_skipped"] == 1
+        assert db.query(ScrapedPrice).count() == 1
+        assert db.query(Price).count() == 1

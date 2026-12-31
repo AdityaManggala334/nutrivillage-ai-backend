@@ -173,6 +173,7 @@ def verify_scraped_price(
     ingredient_id: int | None,
     note: str | None,
     admin: User,
+    recalculate: bool = True,
 ) -> VerifyOutcome:
     if status not in {PriceStatus.APPROVED, PriceStatus.REJECTED}:
         raise VerificationError("Verifikasi harus approved atau rejected.")
@@ -349,7 +350,7 @@ def verify_scraped_price(
     db.commit()
     db.refresh(scraped)
     db.refresh(price)
-    menus = hitung_gizi_semua_menu(db)
+    menus = hitung_gizi_semua_menu(db) if recalculate else 0
     return VerifyOutcome(
         scraped=scraped,
         used_for_engine=True,
@@ -358,5 +359,7 @@ def verify_scraped_price(
         message=(
             f"Disetujui dan dipakai untuk update rekomendasi menu "
             f"({menus} menu dihitung ulang)."
+            if recalculate
+            else "Disetujui."
         ),
     )

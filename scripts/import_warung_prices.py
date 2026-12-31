@@ -90,6 +90,61 @@ def normalize_row(idx: int, raw: dict[str, str]) -> tuple[dict | None, str | Non
     }, None
 
 
+def apply_approved_rows(
+    db: Session,
+    approved_rows: list[tuple[dict, str, str]],
+    admin: User,
+    *,
+    recalculate: bool = True,
+) -> dict:
+    approved = 0
+    skipped = 0
+    errors: list[str] = []
+    for row, kode, catatan in approved_rows:
+        ingredient = db.scalar(
+            select(Ingredient).where(Ingredient.code == kode)
+        )
+        if ingredient is None:
+            errors.append(f"kode_bahan {kode} tidak ditemukan")
+            continue
+        tanggal = date.fromisoformat(row["tanggal"][:10])
+        scraped = db.scalar(
+            select(ScrapedPrice).where(
+                ScrapedPrice.tanggal == tanggal,
+                ScrapedPrice.wilayah == row["wilayah"],
+                ScrapedPrice.komoditas == row["komoditas"],
+                ScrapedPrice.satuan == row["satuan"],
+            )
+        )
+        if scraped is None:
+            errors.append(
+                f"baris {kode}: data scraped tidak ditemukan setelah impor"
+            )
+            continue
+        if scraped.status == PriceStatus.APPROVED and scraped.price_id:
+            skipped += 1
+            continue
+        verify_scraped_price(
+            db,
+            scraped,
+            status=PriceStatus.APPROVED,
+            ingredient_id=ingredient.id,
+            note=catatan or "Survei harga warung",
+            admin=admin,
+            recalculate=False,
+        )
+        approved += 1
+    if recalculate and approved:
+        from app.services.engine_data import hitung_gizi_semua_menu
+
+        hitung_gizi_semua_menu(db)
+    return {
+        "approved": approved,
+        "approved_skipped": skipped,
+        "errors": errors,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path, required=True)
@@ -143,43 +198,10 @@ def main() -> int:
                     "admin aktif belum ada; jalankan seed admin/bootstrap dulu"
                 ]
             else:
-                approved = 0
-                skipped = 0
-                for row, kode, catatan in approved_rows:
-                    ingredient = db.scalar(
-                        select(Ingredient).where(Ingredient.code == kode)
-                    )
-                    if ingredient is None:
-                        stats["errors"].append(f"kode_bahan {kode} tidak ditemukan")
-                        continue
-                    tanggal = date.fromisoformat(row["tanggal"][:10])
-                    scraped = db.scalar(
-                        select(ScrapedPrice).where(
-                            ScrapedPrice.tanggal == tanggal,
-                            ScrapedPrice.wilayah == row["wilayah"],
-                            ScrapedPrice.komoditas == row["komoditas"],
-                            ScrapedPrice.satuan == row["satuan"],
-                        )
-                    )
-                    if scraped is None:
-                        stats["errors"].append(
-                            f"baris {kode}: data scraped tidak ditemukan setelah impor"
-                        )
-                        continue
-                    if scraped.status == PriceStatus.APPROVED and scraped.price_id:
-                        skipped += 1
-                        continue
-                    verify_scraped_price(
-                        db,
-                        scraped,
-                        status=PriceStatus.APPROVED,
-                        ingredient_id=ingredient.id,
-                        note=catatan or "Survei harga warung",
-                        admin=admin,
-                    )
-                    approved += 1
-                stats["approved"] = approved
-                stats["approved_skipped"] = skipped
+                hasil = apply_approved_rows(db, approved_rows, admin)
+                stats["approved"] = hasil["approved"]
+                stats["approved_skipped"] = hasil["approved_skipped"]
+                stats["errors"] = list(stats.get("errors") or []) + hasil["errors"]
         stats["errors"] = errors + list(stats.get("errors") or [])
     print(json.dumps({"mode": "apply", **stats}, ensure_ascii=False, indent=2))
     return 0 if not stats["errors"] else 1
