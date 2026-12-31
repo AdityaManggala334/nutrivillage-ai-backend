@@ -107,6 +107,20 @@ Data acuan wajib (wilayah dan bobot SAW) di-seed oleh
 diisi dari dataset final melalui script import di `scripts/` (tidak ada seed
 katalog mock di repository).
 
+### Data operasional
+
+Langkah memasak (177 resep) dan survei harga warung yang sudah disetujui
+(104 baris) ada di `data/operasional/` — lihat `data/operasional/README.md`.
+Setelah katalog dan admin siap:
+
+```bash
+python scripts/import_recipe_steps.py \
+  --csv data/operasional/langkah_memasak.csv --apply
+
+python scripts/import_warung_prices.py \
+  --csv data/operasional/harga_warung_approved.csv --approved --apply
+```
+
 Contoh tabel: `profiles`, `family_members`, `regions`, `ingredients`,
 `nutrition_facts`, `prices`, `price_verifications`, `price_history`,
 `recipes`, `recipe_ingredients`, `seasonal_availability`, `local_availability`,
