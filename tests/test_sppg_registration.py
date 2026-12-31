@@ -10,7 +10,6 @@ import pytest
 DB_PATH = os.path.join(tempfile.gettempdir(), "nv_test_sppg.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_PATH}"
 os.environ["ENVIRONMENT"] = "development"
-os.environ["SEED_DEMO_ACCOUNTS"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -39,6 +38,16 @@ def client():
         yield c
 
 
+_CSRF: dict[str, str] = {}
+
+
+def _h(token: str) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {token}"}
+    if token in _CSRF:
+        headers["X-CSRF-Token"] = _CSRF[token]
+    return headers
+
+
 def _daftar_petugas(client: TestClient, email: str, password: str = "rahasia123"):
     r = client.post(
         "/api/v1/auth/register",
@@ -51,7 +60,9 @@ def _daftar_petugas(client: TestClient, email: str, password: str = "rahasia123"
         },
     )
     assert r.status_code == 201, r.text
-    return r.json()
+    data = r.json()
+    _CSRF[data["token"]] = data.get("csrf_token") or ""
+    return data
 
 
 def test_registrasi_petugas_tanpa_nip_dan_pending(client):
@@ -80,13 +91,13 @@ def test_lengkapi_profil_dan_aktifkan(client):
             "region": "Kec. Dolopo, Kab. Madiun",
             "position": "Ahli Gizi",
         },
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert simpan.status_code == 200, simpan.text
     assert simpan.json()["sppg_unit"] == "SPPG Dolopo"
 
     # Token pending tetap tidak boleh mengakses endpoint biasa.
-    me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    me = client.get("/api/v1/auth/me", headers=_h(token))
     assert me.status_code == 403
 
     db = SessionLocal()
@@ -116,14 +127,14 @@ def test_nip_duplikat_ditolak(client):
     first = client.put(
         "/api/v1/account/sppg-profile",
         json=profil,
-        headers={"Authorization": f"Bearer {sesi_a['token']}"},
+        headers=_h(sesi_a["token"]),
     )
     assert first.status_code == 200, first.text
 
     second = client.put(
         "/api/v1/account/sppg-profile",
         json=profil,
-        headers={"Authorization": f"Bearer {sesi_b['token']}"},
+        headers=_h(sesi_b["token"]),
     )
     assert second.status_code == 409
 
@@ -144,6 +155,6 @@ def test_pengguna_biasa_tidak_boleh_isi_profil_sppg(client):
     r = client.put(
         "/api/v1/account/sppg-profile",
         json={"nip": "199901012020011002", "sppg_unit": "SPPG X", "region": "Madiun"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert r.status_code == 403

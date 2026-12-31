@@ -6,13 +6,17 @@ Sesi memakai dua token:
   dirotasi setiap kali dipakai, sehingga bisa dicabut (T-02).
 """
 
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
 from app.core.ratelimit import client_ip, consume
 from app.core.security import (
     create_access_token,
+    create_csrf_token,
     create_refresh_token,
     hash_password,
     hash_token,
@@ -26,11 +30,17 @@ from app.models.session import RefreshToken
 from app.models.user import User, UserRole
 from app.schemas.auth import (
     AuthSession,
+    GoogleAuthRequest,
     LoginRequest,
     LogoutRequest,
     RefreshRequest,
     RegisterRequest,
     UserOut,
+)
+from app.services.google_oauth import (
+    GoogleOAuthConfigError,
+    GoogleOAuthError,
+    verify_google_id_token,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -66,9 +76,13 @@ def _build_session(db: Session, user: User) -> AuthSession:
     expires = refresh_expiry()
     user.refresh_tokens.append(RefreshToken(token_hash=hash_token(raw), expires_at=expires))
     db.commit()
+    csrf = create_csrf_token(
+        user.id, user.email, token_version=user.token_version
+    )
     return AuthSession(
         user=UserOut.model_validate(user),
         token=token,
+        csrf_token=csrf,
         refresh_token=raw,
         refresh_expires_in=int((expires - utcnow()).total_seconds()),
     )
@@ -139,6 +153,66 @@ def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email atau password salah.",
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Akun Anda masih menunggu verifikasi admin."
+                if user.role == UserRole.PETUGAS_SPPG
+                else "Akun ini dinonaktifkan. Hubungi admin."
+            ),
+        )
+    return _build_session(db, user)
+
+
+@router.post("/google", response_model=AuthSession)
+def google_login(
+    payload: GoogleAuthRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthSession:
+    """Login/daftar dengan Google ID token yang sudah diverifikasi."""
+    _batas_atau_tolak(
+        "login-google-ip", client_ip(request), limit=LOGIN_PER_IP_15MIN, window=15 * 60
+    )
+    try:
+        identity = verify_google_id_token(payload.id_token)
+    except GoogleOAuthConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Login dengan Google belum dikonfigurasi di server.",
+        ) from exc
+    except GoogleOAuthError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token Google tidak valid. Silakan coba masuk lagi.",
+        ) from exc
+
+    user = db.scalar(select(User).where(User.google_sub == identity.sub))
+    if user is None:
+        user = get_user_by_email(db, identity.email)
+        if user is not None:
+            if user.google_sub and user.google_sub != identity.sub:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email ini sudah tertaut ke akun Google lain.",
+                )
+            user.google_sub = identity.sub
+        else:
+            user = User(
+                name=identity.name,
+                email=identity.email,
+                phone=None,
+                google_sub=identity.sub,
+                # Akun Google tidak memiliki password lokal; hash acak menjaga
+                # login password tetap tidak mungkin sampai pengguna mengaturnya.
+                password_hash=hash_password(secrets.token_urlsafe(32)),
+                role=UserRole.USER,
+                is_active=True,
+            )
+            db.add(user)
+            db.flush()
+
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -13,7 +13,6 @@ import pytest
 DB_PATH = os.path.join(tempfile.gettempdir(), "nv_test_auth.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_PATH}"
 os.environ["ENVIRONMENT"] = "development"
-os.environ["SEED_DEMO_ACCOUNTS"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -196,7 +195,6 @@ def _prod_settings(**overrides: object) -> Settings:
         "environment": "production",
         "database_url": "mysql+pymysql://app@db.example.com:4000/nutrivillage?charset=utf8mb4",
         "database_ssl_ca": "dummy-ca",
-        "seed_demo_accounts": False,
         "cors_origins": "https://app.example.com",
         "jwt_secret": _secrets.token_urlsafe(48),
     }

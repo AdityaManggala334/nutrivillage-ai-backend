@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user, get_current_user_pending
+from app.core.deps import get_current_user, get_current_user_pending, verify_csrf, verify_csrf_pending
 from app.core.security import hash_password, utcnow, verify_password
 from app.db.session import get_db
 from app.models.family import FamilyProfile
@@ -68,7 +68,7 @@ def get_account(
 def update_account(
     payload: AccountUpdateRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> AccountOut:
     data = payload.model_dump(exclude_unset=True)
 
@@ -93,7 +93,7 @@ def update_account(
 def save_sppg_profile(
     payload: SppgProfileRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user_pending),
+    user: User = Depends(verify_csrf_pending),
 ) -> SppgOfficerOut:
     """Lengkapi profil petugas SPPG setelah registrasi (akun masih pending)."""
     if user.role != UserRole.PETUGAS_SPPG:
@@ -127,7 +127,7 @@ def save_sppg_profile(
 def change_password(
     payload: PasswordChangeRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> None:
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(

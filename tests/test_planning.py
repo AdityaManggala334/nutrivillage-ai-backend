@@ -19,7 +19,6 @@ os.environ.setdefault(
     "DATABASE_URL", "sqlite:///" + os.path.join(tempfile.gettempdir(), "nv_test_planning.db")
 )
 os.environ.setdefault("ENVIRONMENT", "development")
-os.environ.setdefault("SEED_DEMO_ACCOUNTS", "0")
 
 from app.db.session import Base  # noqa: E402
 from app.models.catalog import (  # noqa: E402
@@ -173,6 +172,27 @@ def test_perbarui_daftar_menyimpan_centang_dan_catatan(db, user):
     hasil = _list_out(db, _apply_recipes(db, user, resep, replace=True))
     assert hasil.note == "beli di Pasar Sleko"
     assert {(i.name, i.unit): i.checked for i in hasil.items}[kunci] is True
+
+
+def test_agregat_skala_porsi_dan_sisa_belanja(db, user):
+    """Belanja SPPG dikali jumlah siswa; centang memisahkan sudah/sisa."""
+    resep = db.query(Recipe).limit(2).all()
+    dasar = _aggregate(db, resep)
+    skala = _aggregate(db, resep, multiplier=120)
+    assert skala[0][2] == pytest.approx(dasar[0][2] * 120)
+    assert skala[0][3] == pytest.approx(dasar[0][3] * 120)
+
+    daftar = _apply_recipes(db, user, resep, replace=True, multiplier=2)
+    hasil = _list_out(db, daftar)
+    item = db.query(ShoppingListItem).filter(ShoppingListItem.list_id == daftar.id).first()
+    item.checked = True
+    db.commit()
+    hasil = _list_out(db, daftar)
+    checked = float(item.estimated_price)
+    assert hasil.total_checked_cost == pytest.approx(checked)
+    assert hasil.total_remaining_cost == pytest.approx(
+        hasil.total_estimated_cost - checked
+    )
 
 
 def test_scope_sppg_mengabaikan_jadwal_keluarga():

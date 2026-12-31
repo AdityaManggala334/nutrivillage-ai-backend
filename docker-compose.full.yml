@@ -62,8 +62,6 @@ services:
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
       # Tidak ada proxy di depan backend -> IP diambil dari koneksi TCP.
       TRUST_PROXY: "0"
-      # Akun demo publik (admin12345 dsb.) tidak dibuat walau lokal (T-03).
-      SEED_DEMO_ACCOUNTS: "0"
       LLM_REQUIRE_AUTH: "1"
     ports:
       - "8000:8000"

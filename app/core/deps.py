@@ -2,11 +2,11 @@
 
 from collections.abc import Callable
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, decode_csrf_token
 from app.db.session import get_db
 from app.models.user import User, UserRole
 
@@ -116,4 +116,53 @@ def get_optional_user(
         return None
     if int(payload.get("tver", 0)) != user.token_version:
         return None
+    return user
+
+
+def _check_csrf(request: Request, user: User) -> None:
+    header = request.headers.get("x-csrf-token", "").strip()
+    if not header:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token CSRF tidak ditemukan. Muat ulang halaman lalu coba lagi.",
+        )
+    payload = decode_csrf_token(header)
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token CSRF tidak valid atau kedaluwarsa. Muat ulang halaman lalu coba lagi.",
+        )
+    if str(payload.get("sub")) != str(user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token CSRF bukan milik sesi ini.",
+        )
+    if int(payload.get("tver", 0)) != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token CSRF sudah dicabut. Silakan masuk kembali.",
+        )
+
+
+def verify_csrf(
+    request: Request,
+    user: User = Depends(get_current_user),
+) -> User:
+    """Guard CSRF untuk request mutasi (POST/PUT/PATCH/DELETE) dari browser.
+
+    Wajib header `X-CSRF-Token` yang valid dan `sub`/`tver` cocok dengan
+    pengguna pemilik access token. Token diterbitkan backend saat login dan
+    disimpan frontend di cookie non-HttpOnly `nv_csrf`.
+    """
+    _check_csrf(request, user)
+    return user
+
+
+def verify_csrf_pending(
+    request: Request,
+    user: User = Depends(get_current_user_pending),
+) -> User:
+    """Seperti verify_csrf, tetapi mengizinkan petugas SPPG pending (is_active=0)
+    melengkapi profil & mengunggah surat tugas."""
+    _check_csrf(request, user)
     return user

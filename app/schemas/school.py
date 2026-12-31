@@ -46,6 +46,7 @@ class SchoolBase(BaseModel):
     address: str | None = Field(default=None, max_length=255)
     region: str = Field(min_length=3, max_length=100)
     is_active: bool = True
+    include_saturday: bool = False
 
 
 class SchoolCreate(SchoolBase):
@@ -58,6 +59,7 @@ class SchoolUpdate(BaseModel):
     address: str | None = Field(default=None, max_length=255)
     region: str | None = Field(default=None, min_length=3, max_length=100)
     is_active: bool | None = None
+    include_saturday: bool | None = None
 
 
 class SchoolOut(SchoolBase):

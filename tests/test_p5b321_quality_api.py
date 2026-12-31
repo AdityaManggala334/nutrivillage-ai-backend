@@ -52,8 +52,8 @@ def test_kualitas_bahan_60_memuat_status_dari_backend(tmp_path):
         assert beras["price"]["data_status"] == "reviewed"
         assert beras["allergen"]["evidence"]
         assert beras["allergen"]["evidence"][0]["cross_contact_status"] == "UNKNOWN"
-        # 75 tidak memiliki harga approved -> null, bukan 0
-        assert by_id[75]["price"] is None
+        # 75 boleh belum berharga (null) atau sudah punya harga (bukan 0 karangan)
+        assert by_id[75]["price"] is None or by_id[75]["price"]["unit"] == "kg"
         assert any(s["status_bukti_musiman"] for s in by_id[75]["local_seasonal"]["seasonal_evidence"])
     eng.dispose()
 

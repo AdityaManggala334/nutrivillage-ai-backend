@@ -39,6 +39,8 @@ class UserOut(BaseModel):
 class AuthSession(BaseModel):
     user: UserOut
     token: str
+    # Token CSRF berumur pendek untuk cookie double-submit di web (Next.js).
+    csrf_token: str | None = None
     # Refresh token hanya dikirim saat login/register/refresh. Web lama boleh
     # mengabaikannya; aplikasi mobile memakainya untuk menjaga sesi > 8 jam.
     refresh_token: str | None = None
@@ -52,6 +54,7 @@ class RefreshRequest(BaseModel):
 class LogoutRequest(BaseModel):
     refresh_token: str | None = Field(default=None, max_length=200)
     all_devices: bool = False
+    csrf_token: str | None = Field(default=None, max_length=200)
 
 
 class RegisterRequest(BaseModel):
@@ -101,6 +104,12 @@ class SppgProfileRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+
+
+class GoogleAuthRequest(BaseModel):
+    """ID token Google hasil exchange kode OAuth di frontend."""
+
+    id_token: str = Field(min_length=50, max_length=8192)
 
 
 # ---------------------------------------------------------------------------

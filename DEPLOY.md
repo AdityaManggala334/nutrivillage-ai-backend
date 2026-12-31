@@ -49,8 +49,8 @@ Browser → Vercel (Next.js) → Render (FastAPI) → TiDB Cloud (MySQL)
 | `BOOTSTRAP_ADMIN_EMAIL` | email admin awalmu |
 | `BOOTSTRAP_ADMIN_PASSWORD` | password admin awal (kuat) |
 
-   Variabel `ENVIRONMENT=production`, `SKIP_CREATE_DATABASE=1`,
-   `SEED_DEMO_ACCOUNTS=0` sudah diatur otomatis oleh blueprint.
+   Variabel `ENVIRONMENT=production` dan `SKIP_CREATE_DATABASE=1`
+   sudah diatur otomatis oleh blueprint.
 3. Klik **Apply/Deploy**. Tunggu sampai build selesai.
 4. Saat start, `scripts/start.sh` menjalankan `init_db.py` (membuat tabel +
    akun admin awal dari env).
@@ -125,7 +125,7 @@ berjalan — periksa dulu dengan `SELECT COUNT(*) FROM scraper_runs`.
 ## 6. Troubleshooting
 | Gejala | Sebab / solusi |
 | --- | --- |
-| `Konfigurasi produksi belum aman` | `ENVIRONMENT=production` tapi `JWT_SECRET` masih default / `DATABASE_URL` lokal / `DATABASE_SSL_CA` kosong / `SEED_DEMO_ACCOUNTS` masih true |
+| `Konfigurasi produksi belum aman` | `ENVIRONMENT=production` tapi `JWT_SECRET` masih default / `DATABASE_URL` lokal / `DATABASE_SSL_CA` kosong / `CORS_ORIGINS` masih localhost |
 | `Access denied for user` | Cek user/password TiDB di `DATABASE_URL` |
 | Error TLS / SSL | Pastikan `DATABASE_SSL_CA` berisi **isi** file CA (bukan path yang tidak ada di Render) |
 | `Table doesn't exist` | `init_db.py` gagal di start — cek log Render |

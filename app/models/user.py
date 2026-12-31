@@ -44,6 +44,10 @@ class User(Base):
     )
     # Ekstensi website: nomor telepon kontak pengguna (opsional).
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # Klaim `sub` Google (ID akun Google) bila pengguna masuk lewat Google OAuth.
+    google_sub: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True, index=True
+    )
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[UserRole] = mapped_column(
         SAEnum(

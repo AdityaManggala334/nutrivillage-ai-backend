@@ -13,7 +13,6 @@ import pytest
 DB_PATH = os.path.join(tempfile.gettempdir(), "nv_test_lapangan.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_PATH}"
 os.environ["ENVIRONMENT"] = "development"
-os.environ["SEED_DEMO_ACCOUNTS"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

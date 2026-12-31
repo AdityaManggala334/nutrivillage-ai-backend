@@ -89,9 +89,6 @@ class Settings(BaseSettings):
     # `CREATE DATABASE`. Set "1"/"true" di produksi.
     skip_create_database: bool = False
 
-    # Seed akun demo publik. WAJIB false di produksi (default true untuk dev).
-    seed_demo_accounts: bool = True
-
     # SAKLAR BERBAHAYA: mengosongkan seluruh data aplikasi saat startup
     # (kecuali akun admin, system_config, regions, budget_policies).
     # Selalu kembalikan ke False setelah dipakai — lihat DEPLOY.md.
@@ -101,6 +98,12 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str = ""
     bootstrap_admin_password: str = ""
     bootstrap_admin_name: str = "Administrator"
+
+    # --- Google OAuth (login dengan Google) --------------------------------
+    # Kosong = login Google nonaktif (endpoint /auth/google membalas 503).
+    # Isi dari Google Cloud Console > Credentials (OAuth 2.0 Client Web).
+    google_client_id: str = ""
+    google_client_secret: str = ""
 
     # --- Integrasi LLM (penjelasan menu) -----------------------------------
     # Endpoint OpenAI-compatible. Kosong = fitur nonaktif (endpoint memakai
@@ -160,10 +163,6 @@ class Settings(BaseSettings):
         if not self.database_ssl_ca and self.database_url.startswith("mysql+"):
             problems.append(
                 "DATABASE_SSL_CA belum diisi (TiDB/DB terkelola biasanya wajib TLS)."
-            )
-        if self.seed_demo_accounts:
-            problems.append(
-                "SEED_DEMO_ACCOUNTS masih aktif. Matikan agar akun demo publik tidak dibuat."
             )
         if any("localhost" in o or "127.0.0.1" in o for o in self.cors_origin_list):
             problems.append(

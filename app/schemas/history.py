@@ -14,10 +14,13 @@ class HistoryCreate(BaseModel):
     recipe_id: int
     kind: HistoryKind = HistoryKind.RECOMMENDATION
     note: str = Field(default="", max_length=255)
+    csrf_token: str | None = Field(default=None, max_length=200)
 
 
 class HistoryFavoriteIn(BaseModel):
     favorite: bool
+    note: str | None = Field(default=None, max_length=255)
+    csrf_token: str | None = Field(default=None, max_length=200)
 
 
 class HistoryEntryOut(BaseModel):

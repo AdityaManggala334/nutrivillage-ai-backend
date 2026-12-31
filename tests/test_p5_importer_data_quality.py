@@ -19,7 +19,6 @@ sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("ENVIRONMENT", "development")
-os.environ.setdefault("SEED_DEMO_ACCOUNTS", "0")
 
 from app.db.session import Base  # noqa: E402
 import app.models  # noqa: F401,E402

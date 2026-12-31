@@ -11,7 +11,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, verify_csrf
 from app.db.session import get_db
 from app.models.history import HistoryEntry
 from app.models.planning import Favorite
@@ -74,7 +74,7 @@ def list_history(
 def save_history(
     payload: HistoryCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> HistoryEntryOut:
     recipe = db.get(Recipe, payload.recipe_id)
     if recipe is None:
@@ -135,7 +135,7 @@ def get_by_recipe(
 def delete_history(
     entry_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> None:
     entry = (
         db.query(HistoryEntry)
@@ -153,7 +153,7 @@ def toggle_favorite(
     entry_id: int,
     payload: HistoryFavoriteIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> HistoryEntryOut:
     entry = (
         db.query(HistoryEntry)

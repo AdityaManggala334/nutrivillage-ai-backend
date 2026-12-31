@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, verify_csrf
 from app.db.session import get_db
 from app.models.catalog import Region
 from app.models.enums import AgeGroup, ActivityLevel
@@ -178,7 +178,7 @@ def get_targets(
 def save_profile(
     payload: FamilyProfileIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> FamilyProfileOut:
     region = _get_region(db, payload.region)
     counts = _counts(payload.members)

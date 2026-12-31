@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user_pending, require_roles
+from app.core.deps import get_current_user_pending, require_roles, verify_csrf, verify_csrf_pending
 from app.core.security import utcnow
 from app.db.session import get_db
 from app.models.sppg import SppgOfficer
@@ -79,7 +79,7 @@ def get_my_assignment_letter(
 def upload_assignment_letter(
     file: UploadFile,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user_pending),
+    user: User = Depends(verify_csrf_pending),
 ) -> dict[str, object]:
     if user.role != UserRole.PETUGAS_SPPG:
         raise HTTPException(

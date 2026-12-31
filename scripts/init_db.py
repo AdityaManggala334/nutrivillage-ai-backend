@@ -1,4 +1,4 @@
-"""Inisialisasi database NutriVillage AI + seed akun demo.
+"""Inisialisasi database NutriVillage AI.
 
 Jalankan dari folder `backend/`:
 
@@ -7,8 +7,8 @@ Jalankan dari folder `backend/`:
 Skrip akan:
 1. Membuat database `nutri_village_ai` (utf8mb4) bila belum ada.
 2. Membuat seluruh tabel (SQLAlchemy `create_all`).
-3. Menyisipkan akun demo, kebijakan anggaran (belum dikonfigurasi), dan
-   contoh sekolah untuk petugas SPPG — idempoten.
+3. Menyisipkan data acuan (wilayah, bobot SAW), kebijakan anggaran kosong,
+   dan akun admin awal dari env `BOOTSTRAP_ADMIN_*` bila diisi — idempoten.
 """
 
 from __future__ import annotations
@@ -27,10 +27,7 @@ from app.core.config import settings  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db.seed_reference import seed_reference  # noqa: E402
 from app.db.session import Base, SessionLocal, build_connect_args, engine  # noqa: E402
-from app.models.beneficiary_group import BeneficiaryGroup, BeneficiaryLevel  # noqa: E402
 from app.models.budget_policy import BudgetPolicy  # noqa: E402
-from app.models.school import School  # noqa: E402
-from app.models.sppg import SppgOfficer  # noqa: E402
 from app.models.user import User, UserRole  # noqa: E402
 
 
@@ -66,7 +63,6 @@ def _ensure_user(
     name: str,
     password: str,
     role: UserRole,
-    officer: dict | None = None,
 ) -> None:
     existing = db.query(User).filter(User.email == email).one_or_none()
     if existing is not None:
@@ -78,45 +74,9 @@ def _ensure_user(
         password_hash=hash_password(password),
         role=role,
     )
-    if officer:
-        user.sppg_officer = SppgOfficer(**officer)
     db.add(user)
     db.commit()
     print(f"[seed] dibuat: {email} ({role.value})")
-
-
-def seed_demo_users() -> None:
-    db = SessionLocal()
-    try:
-        _ensure_user(
-            db,
-            email="keluarga@nutrivillage.id",
-            name="Keluarga Madiun",
-            password="nutrivillage",
-            role=UserRole.USER,
-        )
-        _ensure_user(
-            db,
-            email="admin@nutrivillage.id",
-            name="Admin NutriVillage",
-            password="admin12345",
-            role=UserRole.ADMIN,
-        )
-        _ensure_user(
-            db,
-            email="sppg@nutrivillage.id",
-            name="Petugas SPPG Madiun",
-            password="sppg12345",
-            role=UserRole.PETUGAS_SPPG,
-            officer={
-                "nip": "197801012006041001",
-                "sppg_unit": "SPPG Madiun Kota",
-                "region": "Kec. Madiun, Kab. Madiun",
-                "position": "Koordinator Gizi",
-            },
-        )
-    finally:
-        db.close()
 
 
 def seed_bootstrap_admin() -> None:
@@ -176,41 +136,6 @@ def seed_budget_policies() -> None:
         db.close()
 
 
-def seed_demo_school() -> None:
-    """Contoh sekolah untuk akun demo petugas SPPG (idempoten)."""
-    db = SessionLocal()
-    try:
-        officer = (
-            db.query(SppgOfficer)
-            .filter(SppgOfficer.nip == "197801012006041001")
-            .one_or_none()
-        )
-        if officer is None:
-            print("[seed] petugas SPPG demo belum ada, sekolah dilewati")
-            return
-        if officer.schools:
-            print("[seed] sekolah demo sudah ada, dilewati")
-            return
-
-        school = School(
-            name="SD Negeri 1 Madiun (contoh)",
-            npsn="20512345",
-            address="Jl. Contoh No. 1",
-            region="Kec. Madiun, Kab. Madiun",
-            is_active=True,
-        )
-        school.groups = [
-            BeneficiaryGroup(level=BeneficiaryLevel.SD_1_3, student_count=120),
-            BeneficiaryGroup(level=BeneficiaryLevel.SD_4_6, student_count=108),
-        ]
-        officer.schools.append(school)
-        db.add(officer)
-        db.commit()
-        print("[seed] sekolah demo dibuat untuk petugas SPPG")
-    finally:
-        db.close()
-
-
 def ensure_schema() -> None:
     """Migrasi non-destruktif untuk kolom yang ditambahkan setelah rilis awal."""
     statements = [
@@ -263,6 +188,11 @@ def ensure_schema() -> None:
         "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_path VARCHAR(500) NULL",
         "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_name VARCHAR(255) NULL",
         "ALTER TABLE sppg_officers ADD COLUMN assignment_letter_uploaded_at DATETIME NULL",
+        # Sekolah yang tetap masuk pada hari Sabtu (default: libur).
+        "ALTER TABLE schools ADD COLUMN include_saturday TINYINT NOT NULL DEFAULT 0",
+        # Login Google OAuth (klaim `sub` akun Google).
+        "ALTER TABLE users ADD COLUMN google_sub VARCHAR(255) NULL",
+        "CREATE UNIQUE INDEX ix_users_google_sub ON users (google_sub)",
     ]
     with engine.connect() as conn:
         for statement in statements:
@@ -277,6 +207,7 @@ def ensure_schema() -> None:
                     or "duplicate column" in message
                     or "duplicate key name" in message
                     or "1061" in message
+                    or "already exists" in message
                 ):
                     continue
                 raise
@@ -289,14 +220,8 @@ def main() -> None:
     Base.metadata.create_all(bind=engine)
     print("[db] tabel users, sppg_officers, schools, dsb. siap")
     ensure_schema()
-    if settings.seed_demo_accounts:
-        seed_demo_users()
-    else:
-        print("[seed] SEED_DEMO_ACCOUNTS nonaktif — akun demo dilewati.")
     seed_bootstrap_admin()
     seed_budget_policies()
-    if settings.seed_demo_accounts:
-        seed_demo_school()
 
     # Data acuan (wilayah + bobot SAW) selalu disiapkan karena tidak punya
     # form admin.

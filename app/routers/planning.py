@@ -13,18 +13,28 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, verify_csrf
+from app.core.ratelimit import consume
 from app.db.session import get_db
 from app.models.enums import DayOfWeek, MealType, MbgSlot, PriceStatus
+from app.models.beneficiary_group import BeneficiaryGroup, BeneficiaryLevel
+from app.models.catalog import Region
+from app.models.family import FamilyMember, FamilyProfile
 from app.models.planning import MealPlan, ShoppingList, ShoppingListItem
 from app.models.price import Price
 from app.models.recipe import Recipe
-from app.models.user import User
+from app.models.school import School
+from app.models.user import User, UserRole
 from app.schemas.master import RecipeOut
 from app.schemas.planning import (
+    GeneratedMealDay,
+    GeneratedMealItem,
+    GenerateMealPlanIn,
+    MealPlanApplyOut,
     MealPlanCopyIn,
     MealPlanIn,
     MealPlanOut,
@@ -34,7 +44,16 @@ from app.schemas.planning import (
     ShoppingItemOut,
     ShoppingListOut,
     ShoppingPatchIn,
+    WeeklyMealPlanOut,
 )
+from app.schemas.recommendation import (
+    ALERGEN_DIKENAL,
+    AnggotaIn,
+    KelompokSiswaIn,
+    ProfilKeluargaIn,
+    ProfilSekolahIn,
+)
+from app.services import recommender
 
 router = APIRouter(tags=["planning"])
 
@@ -130,11 +149,67 @@ def list_meal_plans(
 def assign_meal_plan(
     payload: MealPlanIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> MealPlanOut:
     recipe = db.get(Recipe, payload.recipe_id)
     if recipe is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resep tidak ditemukan")
+
+    # Ganti satu hidangan di dalam paket tanpa menghapus hidangan lain.
+    if payload.replace_entry_id is not None:
+        entry = db.get(MealPlan, payload.replace_entry_id)
+        if entry is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Jadwal tidak ditemukan")
+        if entry.user_id != user.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bukan jadwal Anda")
+        _validate_sppg_scope(
+            db, user, entry.school_id, entry.beneficiary_group_id, entry.mbg_slot
+        )
+        entry.recipe_id = recipe.id
+        if payload.note.strip():
+            entry.note = payload.note.strip()
+        db.commit()
+        db.refresh(entry)
+        return _meal_out(entry, {int(recipe.id): recipe})
+
+    _validate_sppg_scope(
+        db, user, payload.school_id, payload.group_id, payload.mbg_slot
+    )
+
+    # Paket keluarga boleh berisi beberapa resep per slot. Mode append
+    # menambah hidangan; tanpa append perilaku upsert lama dipertahankan.
+    personal = (
+        payload.school_id is None
+        and payload.group_id is None
+        and payload.mbg_slot is None
+    )
+    if payload.append and personal:
+        existing = (
+            db.query(MealPlan)
+            .filter(
+                MealPlan.user_id == user.id,
+                MealPlan.week_id == payload.week_id,
+                MealPlan.day_of_week == payload.day,
+                MealPlan.meal_type == payload.slot,
+                *_scope_filters(None, None),
+                MealPlan.recipe_id == recipe.id,
+            )
+            .first()
+        )
+        if existing is not None:
+            return _meal_out(existing, {int(recipe.id): recipe})
+        entry = MealPlan(
+            user_id=user.id,
+            recipe_id=recipe.id,
+            day_of_week=payload.day,
+            meal_type=payload.slot,
+            week_id=payload.week_id,
+            note=payload.note.strip() or None,
+        )
+        db.add(entry)
+        db.commit()
+        db.refresh(entry)
+        return _meal_out(entry, {int(recipe.id): recipe})
 
     # Upsert: satu resep per (pengguna, pekan, hari, waktu makan, komponen MBG).
     (
@@ -173,7 +248,7 @@ def assign_meal_plan(
 def copy_meal_plan_day(
     payload: MealPlanCopyIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> list[MealPlanOut]:
     """Salin seluruh menu satu hari ke hari lain (timpa hari tujuan).
 
@@ -247,7 +322,7 @@ def copy_meal_plan_day(
 def remove_meal_plan(
     entry_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> MealPlanRemovedOut:
     entry = db.get(MealPlan, entry_id)
     if entry is None:
@@ -257,6 +332,420 @@ def remove_meal_plan(
     db.delete(entry)
     db.commit()
     return MealPlanRemovedOut(entry_id=entry_id)
+
+
+# --------------------------------------------------------------------- #
+# Rencana pekan otomatis (keluarga & SPPG)                              #
+# --------------------------------------------------------------------- #
+_PREFERENSI_MAP = {
+    "sayur": "bayam",
+    "ikan": "ikan",
+    "ayam": "ayam",
+    "tahu/tempe": "tempe",
+    "santan": "santan",
+    "pedas": "cabai",
+}
+
+
+def _profil_keluarga_dari_db(
+    db: Session, user: User, goal: str
+) -> ProfilKeluargaIn:
+    profile = db.get(FamilyProfile, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Profil keluarga belum diisi. Lengkapi dulu di halaman Profil.",
+        )
+    members = (
+        db.query(FamilyMember)
+        .filter(FamilyMember.user_id == user.id)
+        .order_by(FamilyMember.id)
+        .all()
+    )
+    if not members:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Belum ada anggota keluarga di Profil. Tambahkan anggota dulu.",
+        )
+    meals_per_day = int(profile.meals_per_day or 3)
+    if meals_per_day < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Frekuensi makan di Profil minimal 2 kali sehari untuk menyusun rencana pekan.",
+        )
+
+    avoided_extra: list[str] = []
+    for item in profile.avoided_ingredients or []:
+        bersih = str(item).strip().lower()
+        if bersih and bersih not in ALERGEN_DIKENAL:
+            avoided_extra.append(bersih)
+
+    anggota: list[AnggotaIn] = []
+    for index, member in enumerate(members, start=1):
+        if not member.height_cm or not member.gender or not member.weight_kg:
+            label = (member.name or f"Anggota {index}").strip() or f"Anggota {index}"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Data {label} belum lengkap (tinggi/berat/jenis kelamin). "
+                    "Lengkapi di halaman Profil sebelum membuat rencana pekan."
+                ),
+            )
+        raw_allergies = _split_allergies(member.allergies) if hasattr(member, "allergies") else []
+        alergi: set[str] = set()
+        for item in list(raw_allergies) + list(profile.avoided_ingredients or []):
+            bersih = str(item).strip().lower()
+            if not bersih:
+                continue
+            if bersih in ALERGEN_DIKENAL:
+                alergi.add(bersih)
+            else:
+                avoided_extra.append(bersih)
+        nama = (member.name or f"Anggota {index}").strip()
+        if len(nama) < 2:
+            nama = f"Anggota {index}"
+        anggota.append(
+            AnggotaIn(
+                name=nama[:100],
+                age=int(member.age),
+                gender=member.gender.value,
+                weight_kg=float(member.weight_kg),
+                height_cm=float(member.height_cm),
+                activity_level=member.activity_level.value,
+                allergies=sorted(alergi),
+            )
+        )
+
+    region = db.get(Region, profile.region_id) if profile.region_id else None
+    region_name = (region.name if region else "").strip()
+    if len(region_name) < 3:
+        region_name = "Indonesia"
+    preferences = [
+        _PREFERENSI_MAP.get(str(item).strip().lower(), str(item).strip().lower())
+        for item in (profile.preferences or [])
+        if str(item).strip()
+    ]
+    try:
+        return ProfilKeluargaIn(
+            daily_budget=float(profile.daily_budget),
+            region=region_name,
+            meals_per_day=meals_per_day,
+            include_susu=bool(profile.include_susu),
+            goal=goal,
+            preferences=preferences,
+            avoided_ingredients=list(dict.fromkeys(avoided_extra)),
+            members=anggota,
+        )
+    except ValidationError as exc:
+        pesan = exc.errors()[0].get("msg", "data tidak valid")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Data profil belum valid untuk rencana pekan: {pesan}",
+        ) from exc
+
+
+def _split_allergies(value: str | None) -> list[str]:
+    if not value:
+        return []
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _preview_rencana_keluarga(
+    db: Session, user: User, payload: GenerateMealPlanIn
+) -> WeeklyMealPlanOut:
+    profil = _profil_keluarga_dari_db(db, user, payload.goal)
+    hasil = recommender.rekomendasi_keluarga_mingguan(db, profil, mode="komponen")
+    if hasil.get("status") != "ok":
+        return WeeklyMealPlanOut(
+            status="infeasible",
+            week_id=payload.week_id,
+            scope="keluarga",
+            goal=payload.goal,
+            warnings=list(hasil.get("peringatan") or []),
+            reason=hasil.get("alasan"),
+            suggestion=hasil.get("saran"),
+            minimum_budget=hasil.get("minimum_dibutuhkan"),
+            daily_budget=profil.daily_budget,
+        )
+    days: list[GeneratedMealDay] = []
+    for item_hari in hasil.get("hari") or []:
+        rencana = item_hari["rencana"]
+        items: list[GeneratedMealItem] = []
+        for waktu in rencana.get("waktu_makan") or []:
+            slot = MealType(str(waktu["slot"]).replace("_", "-"))
+            for paket in waktu.get("paket") or []:
+                items.append(
+                    GeneratedMealItem(
+                        recipe_id=int(paket["recipe_id"]),
+                        slot=slot,
+                        component=None,
+                    )
+                )
+        days.append(
+            GeneratedMealDay(
+                day=DayOfWeek(item_hari["hari"]),
+                items=items,
+                cost_per_day=float(rencana.get("total_biaya_harian") or 0),
+            )
+        )
+    return WeeklyMealPlanOut(
+        status="ok",
+        week_id=payload.week_id,
+        scope="keluarga",
+        goal=payload.goal,
+        days=days,
+        warnings=list(hasil.get("peringatan") or []),
+        total_cost=round(sum(day.cost_per_day for day in days), 2),
+        daily_budget=profil.daily_budget,
+    )
+
+
+def _preview_rencana_sppg(
+    db: Session, user: User, payload: GenerateMealPlanIn
+) -> WeeklyMealPlanOut:
+    group = _validate_sppg_scope(db, user, payload.school_id, payload.group_id)
+    if group is None or payload.school_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Rencana SPPG membutuhkan sekolah dan kelompok penerima.",
+        )
+    school = db.get(School, payload.school_id)
+    if school is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sekolah tidak ditemukan.")
+    if int(group.student_count or 0) <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Jumlah siswa kelompok belum diisi di Data Sekolah.",
+        )
+    budget = payload.budget_per_portion
+    if budget is None and group.budget_per_portion is not None:
+        budget = float(group.budget_per_portion)
+    nama = (school.name or "").strip()
+    if len(nama) < 3:
+        nama = "SPPG"
+    wilayah = (school.region or "").strip()
+    if len(wilayah) < 3:
+        wilayah = "Indonesia"
+    try:
+        sekolah = ProfilSekolahIn(
+            name=nama,
+            region=wilayah,
+            allergies=[],
+            groups=[
+                KelompokSiswaIn(
+                    level=group.level.value,
+                    student_count=int(group.student_count),
+                    budget_per_portion=budget,
+                )
+            ],
+        )
+    except ValidationError as exc:
+        pesan = exc.errors()[0].get("msg", "data tidak valid")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Data kelompok belum valid untuk rencana pekan: {pesan}",
+        ) from exc
+
+    hari_sekolah = (
+        recommender.HARI_SPPG_SABTU
+        if bool(school.include_saturday)
+        else recommender.HARI_SPPG
+    )
+    hasil = recommender.rekomendasi_sppg_mingguan(db, sekolah, hari=hari_sekolah)
+    if hasil.get("status") != "ok":
+        return WeeklyMealPlanOut(
+            status="infeasible",
+            week_id=payload.week_id,
+            scope="sppg",
+            goal=None,
+            warnings=list(hasil.get("peringatan") or []),
+            reason=hasil.get("alasan"),
+            suggestion=hasil.get("saran"),
+            minimum_budget=hasil.get("minimum_dibutuhkan"),
+            budget_per_portion=budget,
+        )
+    slot_saji = (
+        MealType.SARAPAN
+        if group.level == BeneficiaryLevel.SD_1_3
+        else MealType.MAKAN_SIANG
+    )
+    days: list[GeneratedMealDay] = []
+    budget_dipakai = budget
+    for item_hari in hasil.get("hari") or []:
+        rencana = item_hari["rencana"]
+        kelompok = (rencana.get("kelompok") or [{}])[0]
+        items: list[GeneratedMealItem] = []
+        for paket in kelompok.get("paket") or []:
+            items.append(
+                GeneratedMealItem(
+                    recipe_id=int(paket["recipe_id"]),
+                    slot=slot_saji,
+                    component=MbgSlot(str(paket["slot"])),
+                )
+            )
+        ringkas = kelompok.get("ringkas") or {}
+        if budget_dipakai is None:
+            budget_dipakai = float(kelompok.get("anggaran_per_porsi") or 0) or None
+        days.append(
+            GeneratedMealDay(
+                day=DayOfWeek(item_hari["hari"]),
+                items=items,
+                cost_per_day=float(kelompok.get("biaya_batch") or 0),
+                cost_per_portion=(
+                    float(ringkas["total_biaya"]) if ringkas.get("total_biaya") is not None else None
+                ),
+            )
+        )
+    return WeeklyMealPlanOut(
+        status="ok",
+        week_id=payload.week_id,
+        scope="sppg",
+        goal=None,
+        days=days,
+        warnings=list(hasil.get("peringatan") or []),
+        total_cost=round(sum(day.cost_per_day for day in days), 2),
+        budget_per_portion=budget_dipakai,
+    )
+
+
+def _preview_rencana_pekan(
+    db: Session, user: User, payload: GenerateMealPlanIn
+) -> WeeklyMealPlanOut:
+    if payload.scope == "sppg":
+        return _preview_rencana_sppg(db, user, payload)
+    return _preview_rencana_keluarga(db, user, payload)
+
+
+def _cekJatahRencanaPekan(request: Request, user: User) -> None:
+    hasil = consume(f"rencana-pekan:user:{user.id}", limit=20, window_seconds=3600)
+    if not hasil.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Batas pembuatan rencana pekan tercapai (20x per jam). Coba lagi nanti.",
+            headers={"Retry-After": str(hasil.retry_after)},
+        )
+
+
+@router.post("/meal-plans/generate", response_model=WeeklyMealPlanOut)
+def generate_meal_plan_week(
+    payload: GenerateMealPlanIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(verify_csrf),
+) -> WeeklyMealPlanOut:
+    """Pratinjau rencana pekan — tidak menulis database."""
+    _cekJatahRencanaPekan(request, user)
+    return _preview_rencana_pekan(db, user, payload)
+
+
+def apply_generated_meal_plan(
+    db: Session,
+    user: User,
+    payload: GenerateMealPlanIn,
+) -> MealPlanApplyOut:
+    """Terapkan rencana pekan hasil mesin dalam satu transaksi."""
+    preview = _preview_rencana_pekan(db, user, payload)
+    if preview.status != "ok":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=preview.reason or "Rencana pekan belum bisa disusun untuk parameter ini.",
+        )
+
+    personal = payload.scope == "keluarga"
+    filters = (
+        _scope_filters(None, None)
+        if personal
+        else _scope_filters(payload.school_id, payload.group_id)
+    )
+    existing = (
+        db.query(MealPlan)
+        .filter(
+            MealPlan.user_id == user.id,
+            MealPlan.week_id == payload.week_id,
+            *filters,
+        )
+        .all()
+    )
+    occupied = (
+        {(row.day_of_week, row.meal_type) for row in existing}
+        if personal
+        else {(row.day_of_week, row.mbg_slot) for row in existing}
+    )
+
+    if payload.mode == "replace":
+        (
+            db.query(MealPlan)
+            .filter(
+                MealPlan.user_id == user.id,
+                MealPlan.week_id == payload.week_id,
+                *filters,
+            )
+            .delete(synchronize_session=False)
+        )
+        occupied = set()
+
+    rows: list[MealPlan] = []
+    if personal:
+        for day in preview.days:
+            by_slot: dict[MealType, list[int]] = {}
+            for item in day.items:
+                by_slot.setdefault(item.slot, []).append(item.recipe_id)
+            for slot, recipe_ids in by_slot.items():
+                if (day.day, slot) in occupied:
+                    continue
+                for recipe_id in recipe_ids:
+                    rows.append(
+                        MealPlan(
+                            user_id=user.id,
+                            recipe_id=recipe_id,
+                            day_of_week=day.day,
+                            meal_type=slot,
+                            week_id=payload.week_id,
+                            note=None,
+                        )
+                    )
+    else:
+        for day in preview.days:
+            for item in day.items:
+                if item.component is None:
+                    continue
+                if (day.day, item.component) in occupied:
+                    continue
+                rows.append(
+                    MealPlan(
+                        user_id=user.id,
+                        recipe_id=item.recipe_id,
+                        day_of_week=day.day,
+                        meal_type=item.slot,
+                        week_id=payload.week_id,
+                        note=None,
+                        school_id=payload.school_id,
+                        beneficiary_group_id=payload.group_id,
+                        mbg_slot=item.component,
+                    )
+                )
+    db.add_all(rows)
+    try:
+        db.commit()
+    except Exception as exc:  # pragma: no cover - jalur kegagalan DB
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Gagal menyimpan rencana pekan. Tidak ada perubahan yang tersimpan.",
+        ) from exc
+    return MealPlanApplyOut(saved=len(rows))
+
+
+@router.post("/meal-plans/apply", response_model=MealPlanApplyOut)
+def apply_meal_plan_week(
+    payload: GenerateMealPlanIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(verify_csrf),
+) -> MealPlanApplyOut:
+    """Terapkan rencana pekan (ganti semua atau isi slot kosong)."""
+    _cekJatahRencanaPekan(request, user)
+    return apply_generated_meal_plan(db, user, payload)
 
 
 # --------------------------------------------------------------------- #
@@ -295,6 +784,7 @@ def _items_out(db: Session, list_id: int) -> list[ShoppingItemOut]:
             quantity=float(row.quantity),
             unit=row.unit,
             estimated_price=float(row.estimated_price),
+            price_available=float(row.estimated_price) > 0,
             checked=bool(row.checked),
         )
         for row in rows
@@ -308,17 +798,65 @@ def _list_out(db: Session, shopping_list: ShoppingList) -> ShoppingListOut:
         title=shopping_list.title,
         note=shopping_list.notes or "",
         total_estimated_cost=sum(item.estimated_price for item in items),
+        total_checked_cost=sum(item.estimated_price for item in items if item.checked),
+        total_remaining_cost=sum(item.estimated_price for item in items if not item.checked),
+        unpriced_count=sum(1 for item in items if not item.price_available),
         generated_at=shopping_list.created_at,
         items=items,
     )
 
 
-def _aggregate(db: Session, recipes: list[Recipe]) -> list[tuple[str, str, float, float]]:
+def _validate_sppg_scope(
+    db: Session,
+    user: User,
+    school_id: int | None,
+    group_id: int | None,
+    mbg_slot: MbgSlot | None = None,
+) -> BeneficiaryGroup | None:
+    """Validasi cakupan paket MBG: sekolah milik petugas & kelompok cocok."""
+    if school_id is None and group_id is None:
+        if mbg_slot is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Komponen MBG membutuhkan sekolah dan kelompok penerima.",
+            )
+        return None
+    if school_id is None or group_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Sekolah dan kelompok penerima harus diisi bersama.",
+        )
+    school = db.get(School, school_id)
+    if school is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sekolah tidak ditemukan.")
+    if user.role != UserRole.ADMIN:
+        officer = user.sppg_officer
+        if officer is None or school.sppg_officer_id != officer.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Anda tidak berhak mengelola sekolah ini.",
+            )
+    group = db.get(BeneficiaryGroup, group_id)
+    if group is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Kelompok penerima tidak ditemukan."
+        )
+    if group.school_id != school_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Kelompok penerima bukan milik sekolah tersebut.",
+        )
+    return group
+
+
+def _aggregate(
+    db: Session, recipes: list[Recipe], multiplier: int = 1
+) -> list[tuple[str, str, float, float]]:
     """Jumlahkan bahan per (nama, satuan) seperti pada versi sebelumnya.
 
     Harga baris resep bisa 0 (impor dataset tidak mengisinya). Bila begitu,
-    harga dihitung dari harga bahan terbaru yang sudah disetujui: gram/1000 ×
-    harga per kg. Tanpa ini daftar belanja selalu Rp 0.
+    harga dihitung dari harga bahan terbaru yang sudah disetujui: gram atau
+    mililiter /1000 × harga per kg/liter. Tanpa ini daftar belanja selalu Rp 0.
     """
     bahan_ids = {
         int(item.ingredient_id)
@@ -334,13 +872,13 @@ def _aggregate(db: Session, recipes: list[Recipe]) -> list[tuple[str, str, float
             if quantity <= 0:
                 continue
             harga = float(item.estimated_price or 0)
-            if harga <= 0 and item.unit == "g" and item.ingredient_id:
-                per_kg = harga_kg.get(int(item.ingredient_id))
-                if per_kg:
-                    harga = quantity / 1000 * per_kg
+            if harga <= 0 and item.unit in ("g", "ml") and item.ingredient_id:
+                per_unit = harga_kg.get(int(item.ingredient_id))
+                if per_unit:
+                    harga = quantity / 1000 * per_unit
             bucket = agg.setdefault((item.name, item.unit), [0.0, 0.0])
-            bucket[0] += quantity
-            bucket[1] += harga
+            bucket[0] += quantity * multiplier
+            bucket[1] += harga * multiplier
     return [
         (name, unit, quantity, price)
         for (name, unit), (quantity, price) in agg.items()
@@ -400,6 +938,7 @@ def _apply_recipes(
     recipes: list[Recipe],
     *,
     replace: bool,
+    multiplier: int = 1,
 ) -> ShoppingList:
     shopping_list = _ensure_list(db, user)
 
@@ -417,7 +956,7 @@ def _apply_recipes(
     else:
         existing = {(item.name, item.unit): item for item in shopping_list.items}
 
-    for name, unit, quantity, price in _aggregate(db, recipes):
+    for name, unit, quantity, price in _aggregate(db, recipes, multiplier):
         found = existing.get((name, unit))
         if found is not None:
             found.quantity = float(found.quantity) + quantity
@@ -458,6 +997,9 @@ def get_shopping_list(
             title=_DEFAULT_LIST_TITLE,
             note="",
             total_estimated_cost=0,
+            total_checked_cost=0,
+            total_remaining_cost=0,
+            unpriced_count=0,
             generated_at=datetime.now(),
             items=[],
         )
@@ -468,7 +1010,7 @@ def get_shopping_list(
 def generate_shopping_list(
     payload: ShoppingGenerateIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> ShoppingListOut:
     if payload.recipe_id is not None:
         recipe = db.get(Recipe, payload.recipe_id)
@@ -478,10 +1020,15 @@ def generate_shopping_list(
             )
         shopping_list = _apply_recipes(db, user, [recipe], replace=False)
     elif payload.week_id is not None:
+        group = _validate_sppg_scope(db, user, payload.school_id, payload.group_id)
         recipes = _week_recipes(
             db, user, payload.week_id, payload.school_id, payload.group_id
         )
-        shopping_list = _apply_recipes(db, user, recipes, replace=True)
+        # Paket MBG disimpan per porsi; belanja kelompok dikali jumlah penerima.
+        multiplier = max(1, int(group.student_count)) if group is not None else 1
+        shopping_list = _apply_recipes(
+            db, user, recipes, replace=True, multiplier=multiplier
+        )
     else:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -494,7 +1041,7 @@ def generate_shopping_list(
 def add_manual_shopping_item(
     payload: ShoppingItemManualIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> ShoppingListOut:
     """FR-06: tambah bahan secara manual ke daftar belanja aktif.
 
@@ -522,7 +1069,7 @@ def add_manual_shopping_item(
 def patch_shopping_list(
     payload: ShoppingPatchIn,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> ShoppingListOut:
     shopping_list = _ensure_list(db, user)
 
@@ -557,7 +1104,7 @@ def patch_shopping_list(
 def delete_shopping_item(
     item_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(verify_csrf),
 ) -> ShoppingListOut:
     shopping_list = _current_list(db, user)
     if shopping_list is None:

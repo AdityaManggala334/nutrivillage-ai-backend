@@ -55,6 +55,7 @@ def create_school(db: Session, officer_id: int, payload: SchoolCreate) -> School
         address=(payload.address or "").strip() or None,
         region=payload.region.strip(),
         is_active=payload.is_active,
+        include_saturday=payload.include_saturday,
     )
     for group in payload.groups:
         school.groups.append(_build_group(group))

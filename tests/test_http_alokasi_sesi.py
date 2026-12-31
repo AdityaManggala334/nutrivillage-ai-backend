@@ -12,7 +12,6 @@ DB_PATH = "/tmp/opencode/nv_test_http_alokasi_sesi.db"
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_PATH}"
 os.environ["ENVIRONMENT"] = "development"
-os.environ["SEED_DEMO_ACCOUNTS"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

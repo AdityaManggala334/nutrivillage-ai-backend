@@ -14,7 +14,6 @@ from sqlalchemy.orm import sessionmaker
 os.environ.setdefault('DATABASE_URL',
                       'sqlite:////tmp/opencode/nv_test_belanja_4b2_import.db')
 os.environ.setdefault('ENVIRONMENT', 'development')
-os.environ.setdefault('SEED_DEMO_ACCOUNTS', '0')
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))

@@ -80,3 +80,34 @@ def hash_token(token: str) -> str:
 
 def refresh_expiry() -> datetime:
     return utcnow() + timedelta(days=settings.refresh_token_expire_days)
+
+
+def create_csrf_token(user_id: int, email: str, *,
+                      token_version: int = 0,
+                      expires_minutes: int | None = None) -> str:
+    """Token CSRF berumur pendek yang terikat ke sesi pengguna.
+
+    Klien menyimpan token di cookie terbaca-JS (non-HttpOnly) dan mengirimnya
+    di header `X-CSRF-Token`. Backend menolak request mutasi bila header dan
+    cookie tidak cocok, milik pengguna lain, atau sudah kedaluwarsa.
+    """
+    now = datetime.now(timezone.utc)
+    payload = {
+        "typ": "csrf",
+        "jti": secrets.token_urlsafe(16),
+        "sub": str(user_id),
+        "email": email,
+        "tver": token_version,
+        "iat": now,
+        "exp": now + timedelta(
+            minutes=expires_minutes or settings.access_token_expire_minutes
+        ),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_csrf_token(token: str) -> dict | None:
+    payload = decode_access_token(token)
+    if payload is None or payload.get("typ") != "csrf":
+        return None
+    return payload

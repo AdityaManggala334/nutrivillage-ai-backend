@@ -219,6 +219,8 @@ CREATE TABLE users (
 
 CREATE UNIQUE INDEX ix_users_email ON users (email);
 
+CREATE UNIQUE INDEX ix_users_google_sub ON users (google_sub);
+
 CREATE INDEX ix_users_role ON users (`role`);
 
 CREATE TABLE allergen_final_evidence (
@@ -899,6 +901,7 @@ CREATE TABLE schools (
 	address VARCHAR(255), 
 	region VARCHAR(100) NOT NULL, 
 	is_active BOOL NOT NULL, 
+	include_saturday BOOL NOT NULL DEFAULT '0',
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 

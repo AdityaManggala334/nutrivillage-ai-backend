@@ -30,7 +30,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 2) Buat database + tabel + akun demo
+# 2) Buat database + tabel + data acuan
 python scripts/init_db.py
 
 # 3) Jalankan server
@@ -44,13 +44,12 @@ uvicorn app.main:app --reload --port 8000
 
 Dokumentasi interaktif: <http://127.0.0.1:8000/docs>
 
-### Akun demo (dibuat `init_db.py`)
+### Akun awal
 
-| Peran | Email | Password |
-| --- | --- | --- |
-| Masyarakat | `keluarga@nutrivillage.id` | `nutrivillage` |
-| Petugas SPPG | `sppg@nutrivillage.id` | `sppg12345` |
-| Admin | `admin@nutrivillage.id` | `admin12345` |
+Tidak ada akun demo yang di-seed. Pengguna mendaftar lewat halaman registrasi /
+`POST /api/v1/auth/register`. Admin awal dapat dibuat lewat env
+`BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`, dan `BOOTSTRAP_ADMIN_NAME`
+saat `scripts/init_db.py` dijalankan.
 
 ## Endpoint
 

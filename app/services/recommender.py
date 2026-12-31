@@ -424,9 +424,16 @@ def _status_kandidat_gagal(catatan):
     return 'tidak_ada_kandidat'
 
 
-def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hidangan') -> dict:
+def rekomendasi_keluarga(
+    db: Session,
+    profil: ProfilKeluargaIn,
+    mode: str = 'hidangan',
+    sudah_dipakai=None,
+    tanpa_menu=None,
+    snapshot=None,
+) -> dict:
     """Rencana makan keluarga: paket per waktu makan + peringatan gizinya."""
-    snapshot = engine_data.bangun_snapshot(db, profil.region)
+    snapshot = snapshot or engine_data.bangun_snapshot(db, profil.region)
     alergi = core.normal_alergen(profil.alergi)
     info = core.target_keluarga(snapshot, profil)
     faktor = core.validasi_faktor(info['faktor'])
@@ -466,8 +473,11 @@ def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hid
     if goal == 'rendah-lemak':
         layak = [m for m in layak
                  if m['lemak'] * 9 <= BATAS_LEMAK_PCT * max(m['kalori'], 1)]
+    if tanpa_menu:
+        larang = {str(x) for x in tanpa_menu}
+        layak = [m for m in layak if m['menu_id'] not in larang]
     bobot = BOBOT_GOAL.get(goal) or snapshot['bobot']
-    dipakai, ditinggalkan = set(), set()
+    dipakai, ditinggalkan = set(sudah_dipakai or ()), set()
     menu_asal = {m['menu_id']: m for m in layak}
     sesi = core.hitung_sesi(
         tuple(profil.meal_slots) or core.default_meal_slots(profil.meals_per_day))
@@ -602,6 +612,91 @@ def rekomendasi_keluarga(db: Session, profil: ProfilKeluargaIn, mode: str = 'hid
     return _peringatan_harga(keluaran, snapshot)
 
 
+HARI_KELUARGA: tuple[str, ...] = ('senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu', 'minggu')
+HARI_SPPG: tuple[str, ...] = ('senin', 'selasa', 'rabu', 'kamis', 'jumat')
+HARI_SPPG_SABTU: tuple[str, ...] = HARI_SPPG + ('sabtu',)
+
+
+def _menu_ids_keluarga(rencana: dict) -> set[str]:
+    return {
+        str(p['recipe_id'])
+        for w in rencana.get('waktu_makan') or []
+        for p in w.get('paket') or []
+    }
+
+
+def _cakupan_tidak_berkurang(acuan: dict, uji: dict) -> bool:
+    """Paket uji harus mengisi tiap slot minimal sebanyak paket acuan."""
+    if uji.get('status') != 'ok':
+        return False
+    jumlah_acuan = {
+        w['slot']: len(w.get('paket') or [])
+        for w in acuan.get('waktu_makan') or []
+    }
+    for w in uji.get('waktu_makan') or []:
+        if len(w.get('paket') or []) < jumlah_acuan.get(w['slot'], 0):
+            return False
+    return True
+
+
+def rekomendasi_keluarga_mingguan(
+    db: Session,
+    profil: ProfilKeluargaIn,
+    mode: str = 'komponen',
+    hari: tuple[str, ...] = HARI_KELUARGA,
+) -> dict:
+    """Susun rencana keluarga untuk tiap hari dalam satu pekan.
+
+    Menu hari sebelumnya dipenalti mesin dan, bila hasilnya masih mengulang
+    menu yang sama, dikeluarkan dari kandidat selama paket tetap lengkap.
+    Bila kandidat tersisa tidak cukup, paket dengan penalti tetap dipakai —
+    bukan paket bolong.
+    """
+    snapshot = engine_data.bangun_snapshot(db, profil.region)
+    dipakai: set[int] = set()
+    daftar = []
+    for nama_hari in hari:
+        dasar = rekomendasi_keluarga(
+            db, profil, mode=mode, sudah_dipakai=dipakai, snapshot=snapshot
+        )
+        if dasar.get('status') != 'ok':
+            return {
+                'status': 'infeasible',
+                'hari': [],
+                'alasan': dasar.get('alasan'),
+                'saran': dasar.get('saran'),
+                'minimum_dibutuhkan': dasar.get('minimum_dibutuhkan'),
+                'peringatan': list(dasar.get('peringatan') or []),
+            }
+        rencana = dasar
+        if _menu_ids_keluarga(dasar) & dipakai:
+            uji = rekomendasi_keluarga(
+                db, profil, mode=mode, sudah_dipakai=dipakai,
+                tanpa_menu=dipakai, snapshot=snapshot,
+            )
+            if _cakupan_tidak_berkurang(dasar, uji):
+                rencana = uji
+        dipakai |= _menu_ids_keluarga(rencana)
+        daftar.append({'hari': nama_hari, 'rencana': rencana})
+    semua = [
+        p['recipe_id']
+        for d in daftar
+        for w in d['rencana'].get('waktu_makan', [])
+        for p in w.get('paket', [])
+    ]
+    peringatan = list(dict.fromkeys(
+        pesan
+        for d in daftar
+        for pesan in (d['rencana'].get('peringatan') or [])
+    ))
+    return {
+        'status': 'ok',
+        'hari': daftar,
+        'peringatan': peringatan,
+        'variasi': round(len(set(semua)) / len(semua), 3) if semua else 1.0,
+    }
+
+
 def _gabung_antropometri(snapshot, baris, anggota):
     """Tambahkan z-score anak (BMI untuk dewasa) pada target per anggota."""
     nilai = core.antropometri(snapshot, anggota)
@@ -683,9 +778,15 @@ def _peringatan_harga(keluaran, snapshot):
     return keluaran
 
 
-def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
+def rekomendasi_sppg(
+    db: Session,
+    sekolah: ProfilSekolahIn,
+    sudah_dipakai_per_kelompok=None,
+    tanpa_per_kelompok=None,
+    snapshot=None,
+) -> dict:
     """Rencana SPPG: paket per kelompok penerima manfaat, skala ratusan porsi."""
-    snapshot = engine_data.bangun_snapshot(db, sekolah.region)
+    snapshot = snapshot or engine_data.bangun_snapshot(db, sekolah.region)
     alergi = core.normal_alergen(sekolah.allergies)
     keluaran = {'status': 'ok', 'sekolah': sekolah.name, 'wilayah': sekolah.region,
                 'alergi': alergi, 'kelompok': [], 'peringatan': [], 'total_siswa': 0,
@@ -696,8 +797,24 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
                            'saran': 'jalankan scripts/import_nutrivillage_dataset.py'}
 
     layak = core.saring(_kandidat_ranking(snapshot), alergi)
-    for g in sekolah.groups:
+    for idx, g in enumerate(sekolah.groups):
         acuan = SPPG_LEVEL[g.level]
+        dipakai = (
+            sudah_dipakai_per_kelompok[idx]
+            if sudah_dipakai_per_kelompok is not None
+            and idx < len(sudah_dipakai_per_kelompok)
+            else set()
+        )
+        tanpa = (
+            tanpa_per_kelompok[idx]
+            if tanpa_per_kelompok is not None
+            and idx < len(tanpa_per_kelompok)
+            else ()
+        )
+        layak_kelompok = (
+            [m for m in layak if m['menu_id'] not in {str(x) for x in tanpa}]
+            if tanpa else layak
+        )
         ak = core.baris_akg(snapshot, _contoh_umur(acuan['age_group']), 'laki-laki')
         energi_harian = float(ak.get('energi_kcal') or 0)
         protein_harian = float(ak.get('protein_g') or 0)
@@ -710,8 +827,8 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
         slots = _slot_wajib(alergi, include_susu=True)
 
         paket, status, catatan = core.rakit_paket(
-            layak, slots, anggaran, tk, tp, mikro, snapshot['bobot'],
-            mode='komponen', preferences=(), sudah_dipakai=())
+            layak_kelompok, slots, anggaran, tk, tp, mikro, snapshot['bobot'],
+            mode='komponen', preferences=(), sudah_dipakai=dipakai)
         baris = {'level': g.level, 'label': acuan['label'], 'siswa': g.student_count,
                  'anggaran_per_porsi': anggaran, 'target_kcal': round(tk, 1),
                  'target_protein': round(tp, 2),
@@ -728,6 +845,7 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
                       'minimum_dibutuhkan': catatan.get('minimum_dibutuhkan')}
             keluaran['kelompok'].append(baris)
             continue
+        dipakai.update(p['menu_id'] for p in paket)
         ringkas = _lengkapi_meta_ringkas(
             core.ringkas_paket(paket, anggaran, tk, tp), paket,
             snapshot.get('menu'))
@@ -746,6 +864,75 @@ def rekomendasi_sppg(db: Session, sekolah: ProfilSekolahIn) -> dict:
         keluaran['status'] = 'infeasible'
         keluaran['alasan'] = 'tidak ada kelompok yang dapat dipenuhi pada anggarannya'
     return _peringatan_harga(keluaran, snapshot)
+
+
+def _cakupan_sppg_ok(acuan: dict, uji: dict) -> bool:
+    if uji.get('status') != 'ok':
+        return False
+    acuan_kel = acuan.get('kelompok') or []
+    kelompok = uji.get('kelompok') or []
+    if len(kelompok) < len(acuan_kel):
+        return False
+    for i, baris in enumerate(acuan_kel):
+        if len(kelompok[i].get('paket') or []) < len(baris.get('paket') or []):
+            return False
+    return True
+
+
+def rekomendasi_sppg_mingguan(
+    db: Session,
+    sekolah: ProfilSekolahIn,
+    hari: tuple[str, ...] = HARI_SPPG,
+) -> dict:
+    """Susun paket MBG harian dengan variasi menu; `hari` mengikuti jadwal sekolah."""
+    snapshot = engine_data.bangun_snapshot(db, sekolah.region)
+    dipakai = [set() for _ in sekolah.groups]
+    daftar = []
+    for nama_hari in hari:
+        dasar = rekomendasi_sppg(
+            db, sekolah,
+            sudah_dipakai_per_kelompok=[set(s) for s in dipakai],
+            snapshot=snapshot,
+        )
+        if dasar.get('status') != 'ok':
+            kelompok = dasar.get('kelompok') or []
+            minimum = next(
+                (k.get('minimum_dibutuhkan') for k in kelompok
+                 if k.get('minimum_dibutuhkan') is not None),
+                None,
+            )
+            return {
+                'status': 'infeasible',
+                'hari': [],
+                'alasan': dasar.get('alasan'),
+                'saran': dasar.get('saran'),
+                'minimum_dibutuhkan': minimum,
+                'peringatan': list(dasar.get('peringatan') or []),
+            }
+        rencana = dasar
+        ulang = any(
+            ({str(p['recipe_id']) for p in (kel.get('paket') or [])} & dipakai[i])
+            for i, kel in enumerate(dasar.get('kelompok') or [])
+        )
+        if ulang:
+            uji = rekomendasi_sppg(
+                db, sekolah,
+                sudah_dipakai_per_kelompok=[set(s) for s in dipakai],
+                tanpa_per_kelompok=[set(s) for s in dipakai],
+                snapshot=snapshot,
+            )
+            if _cakupan_sppg_ok(dasar, uji):
+                rencana = uji
+        for idx, kel in enumerate(rencana.get('kelompok') or []):
+            for p in kel.get('paket') or []:
+                dipakai[idx].add(str(p['recipe_id']))
+        daftar.append({'hari': nama_hari, 'rencana': rencana})
+    peringatan = list(dict.fromkeys(
+        pesan
+        for d in daftar
+        for pesan in (d['rencana'].get('peringatan') or [])
+    ))
+    return {'status': 'ok', 'hari': daftar, 'peringatan': peringatan}
 
 
 def _contoh_umur(kelompok):

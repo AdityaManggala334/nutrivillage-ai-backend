@@ -122,7 +122,17 @@ def _get_or_create_region(db: Session, wilayah: str) -> Region:
     return region
 
 
+def _is_warung_survey(scraped: ScrapedPrice) -> bool:
+    return (scraped.source_type or "").upper() == "WARUNG_SURVEY"
+
+
 def _source_text(scraped: ScrapedPrice) -> str:
+    if _is_warung_survey(scraped):
+        asal = scraped.source_name or scraped.source or "Survei warung"
+        return (
+            f"{asal}: {scraped.komoditas}, {scraped.wilayah}, "
+            f"{scraped.tanggal.isoformat()}"
+        )[:150]
     return (
         f"SISKAPERBAPO Jatim: {scraped.komoditas}, {scraped.wilayah}, "
         f"{scraped.tanggal.isoformat()}"
@@ -130,6 +140,8 @@ def _source_text(scraped: ScrapedPrice) -> str:
 
 
 def _source_url(scraped: ScrapedPrice) -> str:
+    if _is_warung_survey(scraped):
+        return (scraped.source_url or "")[:255]
     kode = kode_wilayah(scraped.wilayah)
     if not kode:
         return SOURCE_URL
@@ -250,6 +262,11 @@ def verify_scraped_price(
 
     region = _get_or_create_region(db, scraped.wilayah)
     source_text = _source_text(scraped)
+    price_source = (
+        PriceSourceType.LAPANGAN
+        if (scraped.source_type or "").upper() == "WARUNG_SURVEY"
+        else PriceSourceType.SCRAPER
+    )
     price = db.get(Price, scraped.price_id) if scraped.price_id else None
     if price is None:
         price = (
@@ -258,7 +275,7 @@ def verify_scraped_price(
                 Price.ingredient_id == ingredient.id,
                 Price.region_id == region.id,
                 Price.recorded_date == scraped.tanggal,
-                Price.source_type == PriceSourceType.SCRAPER,
+                Price.source_type == price_source,
                 Price.source == source_text,
             )
             .order_by(Price.id.desc())
@@ -272,7 +289,7 @@ def verify_scraped_price(
             price=norm["normalized_price"],
             unit=unit,
             recorded_date=scraped.tanggal,
-            source_type=PriceSourceType.SCRAPER,
+            source_type=price_source,
             source=source_text,
             status=PriceStatus.APPROVED,
             source_url=_source_url(scraped),
@@ -303,7 +320,7 @@ def verify_scraped_price(
         price.price = norm["normalized_price"]
         price.unit = unit
         price.recorded_date = scraped.tanggal
-        price.source_type = PriceSourceType.SCRAPER
+        price.source_type = price_source
         price.source = source_text
         price.source_url = _source_url(scraped)
         price.status = PriceStatus.APPROVED

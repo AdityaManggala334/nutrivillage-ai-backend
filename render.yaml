@@ -18,8 +18,6 @@ services:
         value: production
       - key: SKIP_CREATE_DATABASE
         value: "1"
-      - key: SEED_DEMO_ACCOUNTS
-        value: "0"
       - key: JWT_ALGORITHM
         value: HS256
       - key: ACCESS_TOKEN_EXPIRE_MINUTES

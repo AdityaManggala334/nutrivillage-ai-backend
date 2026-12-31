@@ -1,6 +1,6 @@
 #!/bin/sh
 # Entrypoint backend NutriVillage AI (untuk Docker/container host).
-# - Menyiapkan tabel + seed akun demo (idempoten, aman dijalankan berulang).
+# - Menyiapkan tabel + data acuan (idempoten, aman dijalankan berulang).
 # - Menjalankan FastAPI via uvicorn pada $PORT (default 8000).
 set -e
 

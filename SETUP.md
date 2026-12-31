@@ -48,15 +48,12 @@ Tunggu sampai muncul log `Uvicorn running on http://0.0.0.0:8000`.
 Login Adminer: System **MySQL**, Server **db**, Username **root**, Password *(kosong)*,
 Database **nutri_village_ai**.
 
-### 4. Akun demo
+### 4. Akun awal
 
-| Peran | Email | Password |
-| --- | --- | --- |
-| Masyarakat | `keluarga@nutrivillage.id` | `nutrivillage` |
-| Petugas SPPG | `sppg@nutrivillage.id` | `sppg12345` |
-| Admin | `admin@nutrivillage.id` | `admin12345` |
-
-Akun ini dibuat otomatis saat container backend pertama kali start.
+Tidak ada akun demo yang dibuat otomatis. Pengguna mendaftar lewat halaman
+registrasi. Untuk admin awal, isi `BOOTSTRAP_ADMIN_EMAIL`,
+`BOOTSTRAP_ADMIN_PASSWORD`, dan `BOOTSTRAP_ADMIN_NAME` di environment sebelum
+`scripts/init_db.py` dijalankan.
 
 ### Perintah berguna
 
@@ -90,7 +87,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-python scripts/init_db.py          # buat tabel + data acuan (wilayah, bobot SAW) + akun demo
+python scripts/init_db.py          # buat tabel + data acuan (wilayah, bobot SAW) + admin awal
 uvicorn app.main:app --reload --port 8000
 ```
 

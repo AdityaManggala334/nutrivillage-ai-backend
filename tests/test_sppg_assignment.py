@@ -13,7 +13,6 @@ import pytest
 DB_PATH = os.path.join(tempfile.gettempdir(), "nv_test_sppg.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_PATH}"
 os.environ["ENVIRONMENT"] = "development"
-os.environ["SEED_DEMO_ACCOUNTS"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -24,6 +23,14 @@ from app.models.user import User, UserRole  # noqa: E402
 from app.services import imagekit_storage  # noqa: E402
 
 PDF = b"%PDF-1.4\n% surat tugas uji\n"
+_CSRF: dict[str, str] = {}
+
+
+def _h(token: str) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {token}"}
+    if token in _CSRF:
+        headers["X-CSRF-Token"] = _CSRF[token]
+    return headers
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -74,6 +81,7 @@ def _daftar_petugas(client: TestClient, email: str) -> str:
     )
     assert r.status_code == 201, r.text
     token = r.json()["token"]
+    _CSRF[token] = r.json().get("csrf_token") or ""
     simpan = client.put(
         "/api/v1/account/sppg-profile",
         json={
@@ -81,7 +89,7 @@ def _daftar_petugas(client: TestClient, email: str) -> str:
             "sppg_unit": "SPPG Uji",
             "region": "Kab. Madiun",
         },
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert simpan.status_code == 200, simpan.text
     return token
@@ -124,14 +132,14 @@ def test_upload_surat_tugas(client):
     r = client.post(
         "/api/v1/sppg/upload-assignment",
         files={"file": ("surat.pdf", PDF, "application/pdf")},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert r.status_code == 200, r.text
     assert r.json() == {"success": True, "fileId": "file-123"}
 
     status_surat = client.get(
         "/api/v1/sppg/assignment-letter",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert status_surat.status_code == 200
     assert status_surat.json()["assignment_letter_file_id"] == "file-123"
@@ -143,14 +151,14 @@ def test_tolak_ukuran_dan_tipe(client):
     r = client.post(
         "/api/v1/sppg/upload-assignment",
         files={"file": ("surat.pdf", besar, "application/pdf")},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert r.status_code == 413, r.text
 
     r = client.post(
         "/api/v1/sppg/upload-assignment",
         files={"file": ("surat.txt", b"halo", "text/plain")},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert r.status_code == 422, r.text
 
@@ -158,7 +166,7 @@ def test_tolak_ukuran_dan_tipe(client):
     r = client.post(
         "/api/v1/sppg/upload-assignment",
         files={"file": ("surat.pdf", b"halo", "application/pdf")},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert r.status_code == 422, r.text
 
@@ -168,21 +176,21 @@ def test_hanya_admin_bisa_lihat(client):
     unggah = client.post(
         "/api/v1/sppg/upload-assignment",
         files={"file": ("surat.pdf", PDF, "application/pdf")},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert unggah.status_code == 200, unggah.text
     user_id = _user_id("sppg-surat4@example.com")
 
     r = client.get(
         f"/api/v1/admin/sppg/{user_id}/view-assignment",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_h(token),
     )
     assert r.status_code == 403
 
     admin = _admin_token(client)
     r = client.get(
         f"/api/v1/admin/sppg/{user_id}/view-assignment",
-        headers={"Authorization": f"Bearer {admin}"},
+        headers=_h(admin),
     )
     assert r.status_code == 200, r.text
     assert r.json()["url"].startswith("https://ik.imagekit.io/")
@@ -192,6 +200,6 @@ def test_hanya_admin_bisa_lihat(client):
     lain_id = _user_id("sppg-surat3@example.com")
     r = client.get(
         f"/api/v1/admin/sppg/{lain_id}/view-assignment",
-        headers={"Authorization": f"Bearer {admin}"},
+        headers=_h(admin),
     )
     assert r.status_code == 404
